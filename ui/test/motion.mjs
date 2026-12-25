@@ -5,17 +5,10 @@ import assert from 'assert';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { createHarness, REPO_DIR, UI_DIR, w } from './lib.mjs';
+import { createHarness, findSeedFile, REPO_DIR, UI_DIR, w } from './lib.mjs';
 
 const protoDir = path.join(REPO_DIR, 'prototype', 'app');
-
-const seedCandidates = [
-  process.env.SEED_FILE,
-  path.join(REPO_DIR, 'prototype/seed/ops.json'),
-  '/home/snowbear/projects/engager/prototype/seed/ops.json',
-].filter(Boolean);
-const seedFile = seedCandidates.find((f) => fs.existsSync(f));
-assert(seedFile, 'Could not find ops.json seed file');
+const seedFile = findSeedFile();
 const ops = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
 
 const draftSeed = [

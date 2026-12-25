@@ -1,18 +1,46 @@
 import { createRequire } from 'module';
 import { spawn } from 'child_process';
+import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-const require = createRequire('/home/snowbear/.cache/cv-playwright/node_modules/');
-export const { chromium } = require('playwright-core');
-
-export const CHROMIUM_PATH =
-  '/home/snowbear/.cache/ms-playwright/chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell';
-
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 export const UI_DIR = path.resolve(__dir, '..');
 export const REPO_DIR = path.resolve(UI_DIR, '..');
+
+function loadPlaywright() {
+  const dir = process.env.PLAYWRIGHT_DIR;
+  const tries = [];
+  if (dir) {
+    const base = dir.endsWith('/') ? dir : dir + '/';
+    tries.push(() => createRequire(base)('playwright-core'));
+    tries.push(() => createRequire(path.join(base, 'node_modules') + '/')('playwright-core'));
+  }
+  tries.push(() => createRequire(import.meta.url)('playwright-core'));
+  for (const fn of tries) {
+    try {
+      return fn();
+    } catch {}
+  }
+  throw new Error(
+    'Could not load playwright-core. Set PLAYWRIGHT_DIR to the node_modules folder containing playwright-core.',
+  );
+}
+
+export const { chromium } = loadPlaywright();
+
+export function findSeedFile() {
+  const candidates = [
+    process.env.SEED_FILE,
+    process.env.ENGAGER_SEED,
+    path.join(REPO_DIR, 'prototype/seed/ops.json'),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('Seed file not found. Set SEED_FILE to the path of prototype/seed/ops.json.');
+}
 
 export const w = (p, ms) => p.waitForTimeout(ms);
 
@@ -39,6 +67,23 @@ async function waitReady(url, timeoutMs = 8000) {
   throw new Error('Server did not become ready at ' + url);
 }
 
+export async function launchBrowser() {
+  const executablePath = process.env.CHROMIUM_PATH || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
+  if (executablePath && !fs.existsSync(executablePath)) {
+    throw new Error(`Chromium binary not found at CHROMIUM_PATH=${executablePath}`);
+  }
+  try {
+    return await chromium.launch({
+      executablePath,
+      args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    });
+  } catch (e) {
+    throw new Error(
+      `Could not launch Chromium (${e?.message || e}). Set CHROMIUM_PATH to the headless Chromium executable.`,
+    );
+  }
+}
+
 export async function createHarness(opts = {}) {
   const urlArg = process.argv.find((a) => a.startsWith('--url='))?.slice(6);
   const externalUrl = opts.url || urlArg || process.env.URL || '';
@@ -60,10 +105,7 @@ export async function createHarness(opts = {}) {
     await waitReady(baseUrl);
   }
 
-  const browser = await chromium.launch({
-    executablePath: CHROMIUM_PATH,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-  });
+  const browser = await launchBrowser();
 
   async function post(p, body = {}) {
     const r = await fetch(baseUrl + p, {

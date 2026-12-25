@@ -126,8 +126,8 @@ function deepMerge(a: any, b: any): any {
 function findSeedPath(): string | null {
   const candidates = [
     process.env.SEED_FILE,
+    process.env.ENGAGER_SEED,
     resolve(uiDir, "../prototype/seed/ops.json"),
-    "/home/snowbear/projects/engager/prototype/seed/ops.json",
   ].filter(Boolean) as string[];
   for (const p of candidates) {
     if (existsSync(p)) return p;
