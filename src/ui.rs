@@ -9,27 +9,27 @@ type Sent = (&'static str, &'static [u8]);
 /// Path, content type, what a client that takes brotli gets, and what any other gets.
 static FILES: &[(&str, &str, Sent, Sent)] = &[
     (
-        "/assets/app.8324446138.js",
-        "text/javascript",
-        (
-            "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.8324446138.js.br"),
-        ),
-        (
-            "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.8324446138.js.gz"),
-        ),
-    ),
-    (
-        "/assets/app.e2b5673ce6.css",
+        "/assets/app.92d1c0f127.css",
         "text/css",
         (
             "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.e2b5673ce6.css.br"),
+            include_bytes!("../web/assets/app.92d1c0f127.css.br"),
         ),
         (
             "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.e2b5673ce6.css.gz"),
+            include_bytes!("../web/assets/app.92d1c0f127.css.gz"),
+        ),
+    ),
+    (
+        "/assets/app.c8af9f2254.js",
+        "text/javascript",
+        (
+            "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.c8af9f2254.js.br"),
+        ),
+        (
+            "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.c8af9f2254.js.gz"),
         ),
     ),
     (
