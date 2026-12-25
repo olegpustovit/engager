@@ -25,6 +25,7 @@ dependencies = [
  "mote",
  "mote-auth",
  "mote-files",
+ "mote-mcp",
  "mote-pg",
  "mote-tls",
 ]
@@ -71,6 +72,14 @@ name = "mote-files"
 version = "0.2.0"
 dependencies = [
  "libc",
+ "mote",
+]
+
+[[package]]
+name = "mote-mcp"
+version = "0.2.0"
+source = "git+file:///home/snowbear/projects/work/mote-mcp-skills?rev=060b60f7f4a803eea485157f9a1419eab3bc06ce#060b60f7f4a803eea485157f9a1419eab3bc06ce"
+dependencies = [
  "mote",
 ]
 

@@ -12,9 +12,14 @@ count = ["mote/count"]
 mote = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote" }
 mote-pg = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-pg", features = ["listen"] }
 
-mote-auth = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-auth", features = ["tls"] }
+mote-auth = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-auth", features = ["tls", "server"] }
 mote-files = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-files" }
 mote-tls = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-tls" }
+
+mote-mcp = { git = "file:///home/snowbear/projects/work/mote-mcp-skills", rev = "060b60f7f4a803eea485157f9a1419eab3bc06ce" }
+
+[patch."file:///home/snowbear/projects/work/mote-mcp-skills"]
+mote = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote" }
 
 [dev-dependencies]
 # `mote_pg::test` gives each test a schema of its own.

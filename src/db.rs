@@ -11,6 +11,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/0002_engager.sql")),
     (3, include_str!("../migrations/0003_sessions.sql")),
     (4, include_str!("../migrations/0004_file_cleanup.sql")),
+    (5, include_str!("../migrations/0005_oauth.sql")),
 ];
 
 /// Queries from `src/sql/account.sql`.
@@ -69,6 +70,120 @@ FROM users u LEFT JOIN ai_keys a ON a.owner = u.id WHERE u.id = $1";
         let mut failed = Ok(());
         let rows = db
             .query(SQL, &params, |r| match Me::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+}
+
+/// Queries from `src/sql/agent.sql`.
+pub mod agent {
+    use super::*;
+
+    pub struct Document<'a> {
+        pub kind: &'a str,
+        pub id: &'a str,
+        pub body: Json<'a>,
+    }
+
+    impl<'a> Document<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self {
+                kind: super::need(r.text()?, "kind")?,
+                id: super::need(r.text()?, "id")?,
+                body: super::need(r.jsonb()?.map(Json), "body")?,
+            })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"kind\":");
+            json::str(out, self.kind.as_bytes());
+            out.extend_from_slice(b",\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.extend_from_slice(b",\"body\":");
+            out.extend_from_slice(self.body.0.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn targets(
+        db: &mut Pg,
+        owner: i64,
+        status: Option<&str>,
+        day: Option<&str>,
+        platform: Option<&str>,
+        before: Option<&str>,
+        limit: i64,
+        mut row: impl FnMut(Document<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"WITH anchor AS (SELECT body->>'day' AS day, id FROM docs WHERE owner = $1 AND kind = 'targets' AND id = $5::text)
+SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs
+WHERE owner = $1 AND kind = 'targets'
+    AND ($3::text IS NULL OR body->>'day' = $3) AND ($4::text IS NULL OR body->>'plat' = $4)
+    AND ($5::text IS NULL OR (body->>'day', id) < (SELECT day, id FROM anchor))
+    AND ($2::text IS NULL OR body->>'status' = $2 OR ($2 = 'feedback' AND body->'learned' IS DISTINCT FROM 'true'::jsonb AND (
+        (CASE WHEN jsonb_typeof(body#>'{fb,post}') = 'array' THEN jsonb_array_length(body#>'{fb,post}') > 0 END) OR
+        (CASE WHEN jsonb_typeof(body#>'{fb,reply}') = 'array' THEN jsonb_array_length(body#>'{fb,reply}') > 0 END) OR
+        coalesce(body#>>'{fb,note}', '') ~ '[^[:space:]]' OR
+        (body->>'reply' IS NOT NULL AND body->'reply' IS DISTINCT FROM body->'draft')
+    )))
+ORDER BY body->>'day' DESC, id DESC LIMIT $6"#;
+        let params = [
+            Param::Int8(owner),
+            status.map_or(Param::Null, |v| Param::Text(v)),
+            day.map_or(Param::Null, |v| Param::Text(v)),
+            platform.map_or(Param::Null, |v| Param::Text(v)),
+            before.map_or(Param::Null, |v| Param::Text(v)),
+            Param::Int8(limit),
+        ];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Document::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn posts(
+        db: &mut Pg,
+        owner: i64,
+        platform: Option<&str>,
+        kind: Option<&str>,
+        needs: Option<&str>,
+        before: Option<&str>,
+        limit: i64,
+        mut row: impl FnMut(Document<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"WITH anchor AS (SELECT coalesce(body->>'date', '') AS day, id FROM docs WHERE owner = $1 AND kind = 'posts' AND id = $5::text)
+SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs
+WHERE owner = $1 AND kind = 'posts'
+    AND ($2::text IS NULL OR body->>'plat' = $2) AND ($3::text IS NULL OR body->>'kind' = $3)
+    AND ($5::text IS NULL OR (coalesce(body->>'date', ''), id) < (SELECT day, id FROM anchor))
+    AND ($4::text IS NULL OR ($4 = 'text' AND coalesce(body->>'text', '') !~ '[^[:space:]]') OR ($4 = 'numbers' AND NOT EXISTS (
+        SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(body->'snaps') = 'array' THEN body->'snaps' ELSE '[]' END) AS snap
+        WHERE snap->>'d' BETWEEN ((now() AT TIME ZONE 'UTC')::date - 7)::text AND (now() AT TIME ZONE 'UTC')::date::text
+    )))
+ORDER BY coalesce(body->>'date', '') DESC, id DESC LIMIT $6"#;
+        let params = [
+            Param::Int8(owner),
+            platform.map_or(Param::Null, |v| Param::Text(v)),
+            kind.map_or(Param::Null, |v| Param::Text(v)),
+            needs.map_or(Param::Null, |v| Param::Text(v)),
+            before.map_or(Param::Null, |v| Param::Text(v)),
+            Param::Int8(limit),
+        ];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Document::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })
@@ -699,6 +814,45 @@ FROM docs WHERE owner = $1 AND kind = 'targets' AND body->>'day' = $2 AND body->
         let mut failed = Ok(());
         let rows = db
             .query(SQL, &params, |r| match NewId::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct UpdatedAfter<'a> {
+        pub now: &'a str,
+    }
+
+    impl<'a> UpdatedAfter<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { now: super::need(r.text()?, "now")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"now\":");
+            json::str(out, self.now.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn updated_after(
+        db: &mut Pg,
+        previous: &str,
+        mut row: impl FnMut(UpdatedAfter<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT to_char((CASE WHEN $1::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$'
+                     AND pg_input_is_valid($1, 'timestamp with time zone')
+                THEN greatest(clock_timestamp(), $1::timestamptz + interval '1 millisecond')
+                ELSE clock_timestamp() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "now!""#;
+        let params = [Param::Text(previous)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match UpdatedAfter::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })

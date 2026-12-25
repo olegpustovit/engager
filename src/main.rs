@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod account;
+mod agent;
 mod ai;
 mod db;
 mod docs;
@@ -26,13 +27,15 @@ struct App {
     signin: Provider,
     files: mote_files::Dir,
     kek: [u8; 32],
+    oauth: mote_auth::oauth::OAuth,
+    mcp: mote_mcp::Server,
 }
 static APP: OnceLock<App> = OnceLock::new();
 fn app() -> &'static App {
     APP.get().expect("installed before serving")
 }
 
-const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 fn page_headers(c: &mut Ctx) {
     c.header("content-security-policy", PAGE_POLICY);
@@ -61,13 +64,24 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
         }
         _ => {}
     }
+    let app = app();
+    if r.path == "/mcp" || app.mcp.metadata_path() == Some(r.path) {
+        c.header("cache-control", "no-store");
+        return agent::handle(&app.mcp, r, c).await;
+    }
+    if let Some(reply) = app.oauth.handle(r, c, account::oauth_subject).await {
+        return reply;
+    }
     let page_api = r.path == "/api" || r.path.starts_with("/api/") || r.path.starts_with("/_blob/");
     let auth = r.path.starts_with("/auth/");
     if page_api || auth {
-        let callback = (r.method, r.path) == ("GET", "/auth/callback");
-        let foreign = r.header("origin").is_some_and(|o| o != app().public)
+        // The OAuth client and the identity provider reach these endpoints through top-level redirects.
+        let navigation = r.method == "GET"
+            && matches!(r.path, "/auth/login" | "/auth/callback")
+            && r.header("sec-fetch-mode").is_none_or(|mode| mode == "navigate");
+        let foreign = r.header("origin").is_some_and(|o| o != app.public)
             || r.header("sec-fetch-site").is_some_and(|s| !matches!(s, "same-origin" | "none"));
-        if !callback && (foreign || !mote_auth::same_origin(r, app().public)) {
+        if !navigation && (foreign || !mote_auth::same_origin(r, app.public)) {
             return web::error(c, 403, "origin", "Open Engager to make this request.");
         }
         if auth {
@@ -91,6 +105,10 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
             ("DELETE", "/api/ai/key") => ai::delete(owner, c).await,
             ("GET", "/api/ai/models") => ai::models(owner, c).await,
             ("POST", "/api/ai") => ai::complete(owner, r, c).await,
+            ("GET", "/api/connections") => account::connections(owner, c).await,
+            ("DELETE", path) if path.starts_with("/api/connections/") => {
+                account::disconnect(owner, &path[17..], c).await
+            }
             ("GET", "/api/me") => account::me(owner, c).await,
             ("GET", "/api/sync") => docs::sync(owner, r, c).await,
             ("GET", "/api/events") => docs::events(owner, r, c),
@@ -148,7 +166,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&directory)?;
     let files = mote_files::Dir::open(directory)?;
     let kek = ai::decode_kek(settings.kek.expose()).ok_or("APP_KEK must contain 32 base64-encoded bytes")?;
-    APP.set(App { public: settings.public, signin, files, kek }).ok().expect("install once");
+    let oauth = mote_auth::oauth::OAuth::new(mote_auth::oauth::Config {
+        public_url: settings.public.to_owned(),
+        resource_url: format!("{}/mcp", settings.public),
+        scope: "engager".into(),
+        app_name: "Engager".into(),
+        login_path: "/auth/login".into(),
+        consent_css: "".into(),
+    })?;
+    let mcp = agent::server(settings.public);
+    APP.set(App { public: settings.public, signin, files, kek, oauth, mcp }).ok().expect("install once");
     pg::configure(settings.database.expose(), settings.db_max);
     pg::set_idle(settings.db_idle);
     rt::run(async move {

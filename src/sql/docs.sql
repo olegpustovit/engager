@@ -84,3 +84,9 @@ SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS
 
 -- name: new_id()
 SELECT replace(gen_random_uuid()::text, '-', '') AS "id!";
+
+-- name: updated_after(previous)
+SELECT to_char((CASE WHEN $1::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$'
+                     AND pg_input_is_valid($1, 'timestamp with time zone')
+                THEN greatest(clock_timestamp(), $1::timestamptz + interval '1 millisecond')
+                ELSE clock_timestamp() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "now!";
