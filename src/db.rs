@@ -301,6 +301,44 @@ WHERE (SELECT count(*) FROM ai_requests WHERE owner = $1) < 20 RETURNING owner";
         failed?;
         Ok(rows)
     }
+
+    pub struct ChangeModel {
+        pub owner: i64,
+    }
+
+    impl ChangeModel {
+        fn read(mut r: Row<'_>) -> io::Result<Self> {
+            Ok(Self { owner: super::need(r.int8()?, "owner")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"owner\":");
+            json::num(out, self.owner, 1);
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn change_model(
+        db: &mut Pg,
+        owner: i64,
+        sealed: &[u8],
+        model: &str,
+        mut row: impl FnMut(ChangeModel),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r"UPDATE ai_keys SET model = $3 WHERE owner = $1 AND sealed = $2 RETURNING owner";
+        let params = [Param::Int8(owner), Param::Bytea(sealed), Param::Text(model)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match ChangeModel::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
 }
 
 /// Queries from `src/sql/docs.sql`.

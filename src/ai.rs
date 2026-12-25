@@ -1,3 +1,5 @@
+mod catalog;
+
 use crate::{
     app,
     db::{ai as sql, docs},
@@ -24,6 +26,14 @@ enum Provider {
 }
 
 impl Provider {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenRouter => "openrouter",
+        }
+    }
+
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "anthropic" => Self::Anthropic,
@@ -107,32 +117,9 @@ async fn request(provider: Provider, key: &str, path: &str, post: Option<Vec<u8>
     Ok(output)
 }
 
-#[derive(Ord, PartialOrd, Eq, PartialEq)]
-enum Created {
-    Timestamp(i64),
-    Date(String),
-}
-
-async fn model_list(provider: Provider, key: &str) -> Option<Vec<(Created, String)>> {
+async fn model_list(provider: Provider, key: &str) -> Option<Vec<catalog::Model>> {
     let list = request(provider, key, provider.models(), None).await.ok()?;
-    let mut models = Vec::new();
-    j::array(raw(&list, "data")?, |entry| {
-        let Val::Raw(entry) = entry else { return false };
-        let Some(id) = string(entry.as_bytes(), "id") else { return false };
-        let created = match provider {
-            Provider::Anthropic => {
-                Created::Date(string(entry.as_bytes(), "created_at").unwrap_or_default().into_owned())
-            }
-            _ => Created::Timestamp(match field(entry.as_bytes(), "created") {
-                Some(Val::Num(n)) => n.parse().unwrap_or_default(),
-                _ => 0,
-            }),
-        };
-        models.push((created, id.into_owned()));
-        true
-    })?;
-    models.sort_unstable_by(|a, b| b.cmp(a));
-    Some(models)
+    catalog::parse(provider, &list)
 }
 
 fn prompt_text(provider: Provider, input: &[u8]) -> Option<String> {
@@ -177,35 +164,82 @@ fn no_key(c: &mut Ctx) -> Reply {
     web::error(c, 409, "no_key", "Add an AI key in Connections first.")
 }
 
-pub async fn put(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
-    let Some(name) = string(r.body, "provider") else { return bad_key(c) };
-    let Some(provider) = Provider::parse(&name) else { return bad_key(c) };
-    let Some(key) = string(r.body, "key") else { return bad_key(c) };
-    let Some(model) = string(r.body, "model") else { return bad_key(c) };
-    let key = key.trim();
-    let model = model.trim();
-    if !(1..=512).contains(&key.len())
-        || !key.bytes().all(|b| b.is_ascii_graphic())
-        || !(1..=250).contains(&model.len())
-    {
-        return bad_key(c);
-    }
-    let lookup = rt::timeout(DIAL_TIME, model_list(provider, key));
-    let Some(Ok(Some(models))) = c.while_connected(lookup).await else { return provider_failed(c) };
-    if !models.iter().any(|(_, id)| id == model) {
-        return web::error(c, 400, "model", "The selected model is unavailable with this key.");
-    }
-    let sealed = mote_tls::seal(&app().kek, &owner.to_be_bytes(), key.as_bytes());
-    let hint = key.get(key.len().saturating_sub(4)..).unwrap_or_default();
-    let stored = async { sql::store(&mut *pg::get().await?, owner, &name, model, &sealed, hint).await }.await;
-    match stored {
-        Ok(()) => web::const_json(200, b"{}"),
-        Err(e) => web::internal(c, e),
+enum KeyChange<'a> {
+    Save { provider: Provider, key: Cow<'a, str>, model: Option<Cow<'a, str>> },
+    Model(Cow<'a, str>),
+}
+
+fn key_change(body: &[u8]) -> Option<KeyChange<'_>> {
+    let (mut provider, mut key, mut model) = (None, None, None);
+    j::object(body, |field, value| match (field, value) {
+        ("provider", Val::Str(s)) if provider.is_none() => {
+            provider = Provider::parse(&s);
+            provider.is_some()
+        }
+        ("key", Val::Str(s)) if key.is_none() => {
+            let valid = (1..=512).contains(&s.trim().len()) && s.trim().bytes().all(|b| b.is_ascii_graphic());
+            key = Some(s);
+            valid
+        }
+        ("model", Val::Str(s)) if model.is_none() => {
+            let valid = (1..=250).contains(&s.trim().len()) && !s.contains('\0');
+            model = Some(s);
+            valid
+        }
+        _ => false,
+    })?;
+    match (provider, key, model) {
+        (Some(provider), Some(key), model) => Some(KeyChange::Save { provider, key, model }),
+        (None, None, Some(model)) => Some(KeyChange::Model(model)),
+        _ => None,
     }
 }
 
-fn bad_key(c: &mut Ctx) -> Reply {
-    web::error(c, 400, "ai_key", "Send a supported provider, API key and model.")
+pub async fn put(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
+    let Some(change) = key_change(r.body) else {
+        return web::error(c, 400, "ai_key", "Send a supported provider and API key, or a model for your saved key.");
+    };
+    let (provider, secret, requested, sealed) = match change {
+        KeyChange::Save { provider, key, model } => (provider, key, model, None),
+        KeyChange::Model(model) => match account_key(owner).await {
+            Ok(Some(key)) => (key.provider, Cow::Owned(key.key), Some(model), Some(key.sealed)),
+            Ok(None) => return no_key(c),
+            Err(e) => return web::internal(c, e),
+        },
+    };
+    let secret = secret.trim();
+    let lookup = rt::timeout(DIAL_TIME, model_list(provider, secret));
+    let Some(Ok(Some(models))) = c.while_connected(lookup).await else { return provider_failed(c) };
+    let Some(model) = catalog::select(&models, requested.as_deref().map(str::trim)) else {
+        let message = if requested.is_some() {
+            "The selected model is unavailable with this key."
+        } else {
+            "This key has no models available for text chat."
+        };
+        return web::error(c, 400, "model", message);
+    };
+    let stored = async {
+        let mut db = pg::get().await?;
+        if let Some(sealed) = sealed {
+            // A key replaced or deleted during the catalog request must keep its own model.
+            return Ok(sql::change_model(&mut db, owner, &sealed, model, |_| {}).await? != 0);
+        }
+        let sealed = mote_tls::seal(&app().kek, &owner.to_be_bytes(), secret.as_bytes());
+        let hint = &secret[secret.len().saturating_sub(4)..];
+        sql::store(&mut db, owner, provider.name(), model, &sealed, hint).await?;
+        Ok(true)
+    }
+    .await;
+    match stored {
+        Ok(true) => models_reply(c, &models, Some(model)),
+        Ok(false) => web::error(
+            c,
+            409,
+            "key_changed",
+            "The key changed while checking the model. Reload Connections and try again.",
+        ),
+        Err(e) => web::internal(c, e),
+    }
 }
 
 pub async fn delete(owner: i64, c: &mut Ctx) -> Reply {
@@ -220,6 +254,7 @@ struct Key {
     provider: Provider,
     key: String,
     model: String,
+    sealed: Vec<u8>,
 }
 
 async fn load(db: &mut pg::Pg, owner: i64) -> Result<Option<Key>, pg::Error> {
@@ -228,7 +263,7 @@ async fn load(db: &mut pg::Pg, owner: i64) -> Result<Option<Key>, pg::Error> {
         let provider = Provider::parse(row.provider);
         let key = mote_tls::open(&app().kek, &owner.to_be_bytes(), row.sealed).and_then(|b| String::from_utf8(b).ok());
         if let (Some(provider), Some(key)) = (provider, key) {
-            loaded = Some(Key { provider, key, model: row.model.to_owned() });
+            loaded = Some(Key { provider, key, model: row.model.to_owned(), sealed: row.sealed.to_vec() });
         }
     })
     .await?;
@@ -238,17 +273,33 @@ async fn load(db: &mut pg::Pg, owner: i64) -> Result<Option<Key>, pg::Error> {
     Ok(loaded)
 }
 
+async fn account_key(owner: i64) -> Result<Option<Key>, pg::Error> {
+    load(&mut *pg::get().await?, owner).await
+}
+
 pub async fn models(owner: i64, c: &mut Ctx) -> Reply {
-    let key = async { load(&mut *pg::get().await?, owner).await }.await;
-    let key = match key {
+    let key = match account_key(owner).await {
         Ok(Some(key)) => key,
         Ok(None) => return no_key(c),
         Err(e) => return web::internal(c, e),
     };
     let lookup = rt::timeout(DIAL_TIME, model_list(key.provider, &key.key));
     let Some(Ok(Some(models))) = c.while_connected(lookup).await else { return provider_failed(c) };
-    c.out.extend_from_slice(b"{\"models\":[");
-    for (i, (_, model)) in models.iter().take(200).enumerate() {
+    models_reply(c, &models, None)
+}
+
+fn models_reply(c: &mut Ctx, models: &[catalog::Model], selected: Option<&str>) -> Reply {
+    c.out.push(b'{');
+    if let Some(model) = selected {
+        c.out.extend_from_slice(b"\"model\":");
+        j::str(&mut c.out, model.as_bytes());
+        c.out.push(b',');
+    }
+    c.out.extend_from_slice(b"\"models\":[");
+    let extra = selected.filter(|id| !models.iter().take(200).any(|m| m.id == *id));
+    for (i, model) in
+        models.iter().map(|m| m.id.as_str()).take(200 - usize::from(extra.is_some())).chain(extra).enumerate()
+    {
         if i != 0 {
             c.out.push(b',');
         }
@@ -346,5 +397,25 @@ fn extracts_provider_text_without_exposing_other_fields() {
     for provider in [Provider::OpenAi, Provider::OpenRouter] {
         assert_eq!(prompt_text(provider, chat).as_deref(), Some("Hello world"));
         assert!(prompt_text(provider, br#"{"choices":[{"message":{"content":null}}]}"#).is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn accepts_key_setup_and_model_only_changes() {
+    assert!(matches!(
+        key_change(br#"{"provider":"anthropic","key":"example-test-key"}"#),
+        Some(KeyChange::Save { provider: Provider::Anthropic, model: None, .. })
+    ));
+    assert!(
+        matches!(key_change(br#"{"model":"example-chat-model"}"#), Some(KeyChange::Model(model)) if model == "example-chat-model")
+    );
+    for input in [
+        br#"{"provider":"openai","model":"m"}"#.as_slice(),
+        br#"{"provider":null,"model":"m"}"#,
+        br#"{"provider":"openai","key":"a\nb"}"#,
+        br#"{"model":""}"#,
+    ] {
+        assert!(key_change(input).is_none());
     }
 }

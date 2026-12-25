@@ -14,3 +14,6 @@ DELETE FROM ai_requests WHERE owner = $1 AND at <= now() - interval '1 minute';
 -- name: reserve(owner)
 INSERT INTO ai_requests (owner) SELECT $1
 WHERE (SELECT count(*) FROM ai_requests WHERE owner = $1) < 20 RETURNING owner;
+
+-- name: change_model(owner, sealed, model)
+UPDATE ai_keys SET model = $3 WHERE owner = $1 AND sealed = $2 RETURNING owner;
