@@ -499,14 +499,9 @@ fn mcp_guide_targets_posts_and_reconciliation() {
     let (_, token, _) = connect_agent(&app, &alice, "Scout");
     let call = |name: &str, args: &str| app.call(&token, name, args).ok(200);
     let guide = call("get_guide", r#"{"skill":"find-engagement"}"#);
-    assert!(string(tool_data(&guide), "guide").starts_with("# Current rules"));
     assert!(nested(&guide.body, "result").contains("\"text\":\"# Current rules"));
-    assert!(call("get_guide", "{}").body.contains("skill is required."));
-    assert!(
-        call("get_guide", r#"{"skill":"find-engagement","wrong":true}"#)
-            .body
-            .contains("Unknown field wrong. Use: skill.")
-    );
+    assert!(call("get_guide", "{}").body.contains("missing argument"));
+    assert!(call("get_guide", r#"{"skill":"find-engagement","wrong":true}"#).body.contains("unknown argument"));
     assert!(
         call("get_guide", r#"{"skill":"unknown"}"#)
             .body

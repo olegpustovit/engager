@@ -68,7 +68,7 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
     let app = app();
     if r.path == "/mcp" || app.mcp.metadata_path() == Some(r.path) {
         c.header("cache-control", "no-store");
-        return agent::handle(&app.mcp, r, c).await;
+        return app.mcp.handle(r, c).await;
     }
     if let Some(reply) = app.oauth.handle(r, c, account::oauth_subject).await {
         return reply;
@@ -154,7 +154,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         db_idle: env.parse_or("DB_IDLE_SECS", pg::Idle::default()),
     })?;
     let port = conf::load("", |env| env.parse_or("PORT", 8080u16))?;
-    let listen = settings.listen.map(str::to_owned).unwrap_or_else(|| format!("0.0.0.0:{port}"));
+    let listen = settings.listen.map(str::to_owned).unwrap_or_else(|| format!("127.0.0.1:{port}"));
     let signin = Provider::new(Config {
         issuer: settings.issuer.to_owned(),
         client_id: settings.client_id.to_owned(),

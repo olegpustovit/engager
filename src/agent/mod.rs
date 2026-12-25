@@ -1,7 +1,6 @@
 mod catalog;
 mod drafts;
 mod guide;
-mod letter_number;
 mod similarity;
 mod tracking;
 mod value;
@@ -198,6 +197,7 @@ async fn run(call: Call, name: &str, read: bool) -> ToolResult {
     }
     .await;
     match result {
+        Ok(body) if name == "get_guide" => ToolResult::text(body.s("guide")),
         Ok(body) => ToolResult::json(body.as_json().into_bytes()),
         Err(Error::Fix(message)) => ToolResult::error(message),
         Err(Error::Db(e)) => {
@@ -306,62 +306,4 @@ async fn transact(owner: i64, by: &str, name: &str, read: bool, args: V) -> Resu
         tx.rollback().await?;
     }
     event
-}
-
-pub async fn handle(server: &Server, r: &mote::http::Req<'_>, c: &mut mote::http::Ctx) -> mote::http::Reply {
-    let reply = server.handle(r, c).await;
-    if r.path == "/mcp" && reply.status == 200 && r.method == "POST" {
-        adapt_tool_content(r.body, &mut c.out);
-    }
-    reply
-}
-
-/// The engine supplies the protocol envelope. Preserve two presentation details from the prototype.
-fn adapt_tool_content(request: &[u8], reply: &mut Vec<u8>) {
-    use mote::json::{self as j, Val};
-    let mut params = None;
-    j::object(request, |k, v| {
-        if let ("params", Val::Raw(p)) = (k, v) {
-            params = Some(p);
-        }
-        true
-    });
-    let Some(params) = params else { return };
-    let (mut name, mut args) = (None, None);
-    j::object(params.as_bytes(), |k, v| {
-        match (k, v) {
-            ("name", Val::Str(n)) => name = Some(n),
-            ("arguments", Val::Raw(a)) => args = Some(a),
-            _ => {}
-        }
-        true
-    });
-    let Some(name) = name.as_deref() else { return };
-    let mut wrong_shape = false;
-    let mut guide = false;
-    if let Some(result) = std::str::from_utf8(reply).ok().and_then(|s| s.split_once("\"result\":").map(|(_, r)| r)) {
-        wrong_shape = result.ends_with("\"isError\":true}}")
-            && (result.contains("\"text\":\"missing argument ")
-                || result.contains("\"text\":\"unknown argument ")
-                || result.contains("\"text\":\"argument "));
-        guide = name == "get_guide" && result.ends_with("\"isError\":false}}");
-    }
-    if !wrong_shape && !guide {
-        return;
-    }
-    let Some(mut out) = std::str::from_utf8(reply).ok().and_then(V::parse) else { return };
-    let Some(mut result) = out.field("result").cloned() else { return };
-    let text = if guide {
-        result.get("structuredContent").s("guide").to_owned()
-    } else {
-        let Some(tool) = catalog::TOOLS.iter().find(|t| t.name == name) else { return };
-        let Some(args) = V::parse(args.unwrap_or("{}")) else { return };
-        let schema = V::parse(tool.input).expect("tool schema");
-        let Err(Error::Fix(text)) = validate(&args, &schema, "") else { return };
-        text
-    };
-    result.set("content", vec![V::object([("type", "text".into()), ("text", text.into())])]);
-    out.set("result", result);
-    reply.clear();
-    out.write(reply);
 }

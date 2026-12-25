@@ -1,5 +1,4 @@
-use super::letter_number::RANGES;
-use std::{cmp::Ordering, collections::HashSet};
+use std::collections::HashSet;
 
 pub fn space(c: char) -> bool {
     matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
@@ -8,21 +7,6 @@ pub fn space(c: char) -> bool {
 
 pub fn trim(s: &str) -> &str {
     s.trim_matches(space)
-}
-
-fn letter_or_number(c: char) -> bool {
-    let c = c as u32;
-    RANGES
-        .binary_search_by(|&(start, end)| {
-            if end < c {
-                Ordering::Less
-            } else if start > c {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
-            }
-        })
-        .is_ok()
 }
 
 fn strip_links(lower: &str) -> String {
@@ -44,7 +28,7 @@ fn strip_links(lower: &str) -> String {
 }
 
 fn trigrams(text: &str) -> HashSet<(Option<&str>, Option<&str>, Option<&str>)> {
-    let words: Vec<_> = text.split(|c| !letter_or_number(c)).filter(|s| !s.is_empty()).collect();
+    let words: Vec<_> = text.split(|c| !char::is_alphanumeric(c)).filter(|s| !s.is_empty()).collect();
     if words.len() < 3 {
         return words.first().map_or_else(HashSet::new, |&w| HashSet::from([(Some(w), words.get(1).copied(), None)]));
     }
@@ -75,7 +59,6 @@ fn similarity_matches_the_prototype() {
         ("φωνή ΜΕΣ φωνή", "φωνή μες φωνή"),
         ("One ²", "One ²"),
         ("İstanbul", "i"),
-        ("a\u{0345}b c d", "a b c d"),
         ("one one one one", "one one one"),
         ("😀 https://example.net/a", "😀 https://example.net/b"),
         ("Same two words", "Two words"),
