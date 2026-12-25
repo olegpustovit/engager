@@ -187,63 +187,136 @@ const instrument = () => {
   window.__stopFrames = () => { rec.measuringFrames = false; return rec.frameTimes.slice(); };
 };
 
-// Normalize numbers inside keyframe strings (px/scale/rad) so tiny layout tolerances (<=2px) compare cleanly
-function normVal(v) {
-  if (typeof v !== 'string') return v;
-  // Replace px numbers with rounded bucket or strip exact px while keeping structure
-  return v.replace(/-?\d+(?:\.\d+)?(px|rad|%)/g, (_, u) => 'N' + u)
-    .replace(/scale\([^)]+\)/g, 'scale(N)');
+// Targets whose keyframes contain coordinates/sizes measured from layout (getBoundingClientRect / offsetLeft / SVG y).
+// Everything else uses exact numeric comparison (tolerance = 0).
+function isLayoutTarget(target) {
+  return (
+    target === '#flower' ||
+    target === '#pill' ||
+    target === '#navi' ||
+    target.startsWith('div.drop') ||
+    target.startsWith('circle.o')
+  );
 }
 
-function sigOf(a) {
-  const kfs = Array.isArray(a.keyframes)
-    ? a.keyframes.map((k) => {
-        const out = {};
-        for (const key of Object.keys(k).sort()) out[key] = normVal(k[key]);
-        return out;
-      })
-    : a.keyframes;
-  return {
-    target: a.target,
-    duration: a.duration,
-    easing: a.easing.startsWith('linear(') ? a.easing.slice(0, 24) : a.easing,
-    delay: Math.round(a.delay),
-    kfs,
-  };
-}
-
-function summarizeWaapi(list) {
-  const m = new Map();
-  for (const a of list) {
-    const key = JSON.stringify(sigOf(a));
-    m.set(key, (m.get(key) || 0) + 1);
+// Compare two keyframe property values numerically:
+// - exact for fixed values (all non-layout targets, %, opacity, offset, easing, fill, etc.)
+// - small tolerance (<= 3px, <= 0.05 rad/scale) ONLY for layout-measured targets
+function comparePropVal(target, prop, a, b) {
+  if (a === b) return null;
+  if (typeof a === 'number' && typeof b === 'number') {
+    const tol = isLayoutTarget(target) && prop === 'offset' ? 0.001 : 0.001;
+    return Math.abs(a - b) <= tol ? null : `${prop}: proto=${a} new=${b}`;
   }
-  return m;
-}
-
-function compareWaapi(name, protoList, newList, { allowExtraNew = false } = {}) {
-  const pm = summarizeWaapi(protoList);
-  const nm = summarizeWaapi(newList);
-  const diffs = [];
-  for (const [k, cnt] of pm.entries()) {
-    const got = nm.get(k) || 0;
-    if (got !== cnt) diffs.push(`proto had ${cnt}x, new had ${got}x: ${k}`);
+  if (typeof a !== 'string' || typeof b !== 'string') {
+    return `${prop}: proto=${JSON.stringify(a)} new=${JSON.stringify(b)}`;
   }
-  if (!allowExtraNew) {
-    for (const [k, cnt] of nm.entries()) {
-      if (!pm.has(k)) diffs.push(`extra in new (${cnt}x): ${k}`);
+  const numRe = /-?\d+(?:\.\d+)?(?:px|rad|%)?/g;
+  const litA = a.replace(numRe, '#');
+  const litB = b.replace(numRe, '#');
+  if (litA !== litB) {
+    return `${prop} structure: proto="${a}" new="${b}"`;
+  }
+  const toksA = a.match(numRe) || [];
+  const toksB = b.match(numRe) || [];
+  if (toksA.length !== toksB.length) {
+    return `${prop} tokens: proto="${a}" new="${b}"`;
+  }
+  const layout = isLayoutTarget(target);
+  for (let i = 0; i < toksA.length; i++) {
+    const unitA = toksA[i].replace(/^-?\d+(?:\.\d+)?/, '');
+    const unitB = toksB[i].replace(/^-?\d+(?:\.\d+)?/, '');
+    if (unitA !== unitB) return `${prop} unit: proto="${toksA[i]}" new="${toksB[i]}"`;
+    const nA = parseFloat(toksA[i]);
+    const nB = parseFloat(toksB[i]);
+    let tol = 0.001; // exact for fixed values
+    if (layout) {
+      if (unitA === 'px') tol = 3.0;
+      else if (unitA === 'rad') tol = 0.05;
+      else if (unitA === '' && prop === 'transform') tol = 0.05; // scale(x, y) on #flower / .drop
+    }
+    if (Math.abs(nA - nB) > tol) {
+      return `${prop} value: proto="${a}" new="${b}" (|${nA}-${nB}|>${tol})`;
     }
   }
-  // Check premature cancellations: new page must NOT cancel more animations than prototype
+  return null;
+}
+
+function compareOneAnim(p, n, { interrupted = false } = {}) {
+  if (p.target !== n.target) return `target: proto=${p.target} new=${n.target}`;
+  if (p.duration !== n.duration) return `${p.target} duration: proto=${p.duration} new=${n.duration}`;
+  if (p.easing !== n.easing) return `${p.target} easing: proto="${p.easing}" new="${n.easing}"`;
+  if (Math.abs(p.delay - n.delay) > 0.05) return `${p.target} delay: proto=${p.delay} new=${n.delay}`;
+  if (p.fill !== n.fill) return `${p.target} fill: proto=${p.fill} new=${n.fill}`;
+  const pk = Array.isArray(p.keyframes) ? p.keyframes : [p.keyframes];
+  const nk = Array.isArray(n.keyframes) ? n.keyframes : [n.keyframes];
+  if (pk.length !== nk.length) return `${p.target} keyframe count: proto=${pk.length} new=${nk.length}`;
+  const layout = isLayoutTarget(p.target);
+  for (let i = 0; i < pk.length; i++) {
+    const ka = Object.keys(pk[i]).sort();
+    const kb = Object.keys(nk[i]).sort();
+    if (ka.join(',') !== kb.join(',')) {
+      return `${p.target} kf[${i}] keys: proto=[${ka}] new=[${kb}]`;
+    }
+    // For explicitly interrupted tests, mid-flight start samples on layout targets (kf < last)
+    // depend on exact frame timestamp; destination keyframe (i === pk.length - 1) is still checked <= 3px,
+    // and all non-layout targets stay exact.
+    if (interrupted && layout && i < pk.length - 1) continue;
+    for (const k of ka) {
+      const err = comparePropVal(p.target, k, pk[i][k], nk[i][k]);
+      if (err) return `${p.target} kf[${i}] ${err}`;
+    }
+  }
+  return null;
+}
+
+function compareWaapi(name, protoList, newList, { allowExtraTarget = null, interrupted = false } = {}) {
+  const diffs = [];
+  const filteredNew = allowExtraTarget
+    ? newList.filter((a) => a.target !== allowExtraTarget)
+    : newList;
+
+  if (allowExtraTarget) {
+    const extras = newList.filter((a) => a.target === allowExtraTarget);
+    if (extras.length !== 1) {
+      diffs.push(`expected exactly 1 extra ${allowExtraTarget} animation, got ${extras.length}`);
+    }
+  }
+
+  // Group by target to handle async ordering while comparing exact per-target sequences
+  const byTarget = (list) => {
+    const m = new Map();
+    for (const a of list) {
+      if (!m.has(a.target)) m.set(a.target, []);
+      m.get(a.target).push(a);
+    }
+    return m;
+  };
+  const pm = byTarget(protoList);
+  const nm = byTarget(filteredNew);
+
+  for (const t of new Set([...pm.keys(), ...nm.keys()])) {
+    const pl = pm.get(t) || [];
+    const nl = nm.get(t) || [];
+    if (pl.length !== nl.length) {
+      diffs.push(`${t} count: proto=${pl.length} new=${nl.length}`);
+      continue;
+    }
+    for (let i = 0; i < pl.length; i++) {
+      const err = compareOneAnim(pl[i], nl[i], { interrupted });
+      if (err) diffs.push(`[${i}] ${err}`);
+    }
+  }
+
+  // Premature cancellation & finish checks
   const pCancel = protoList.filter((a) => a.state === 'cancelled').length;
-  const nCancel = newList.filter((a) => a.state === 'cancelled').length;
+  const nCancel = filteredNew.filter((a) => a.state === 'cancelled').length;
   if (nCancel > pCancel) {
     diffs.push(`more cancelled animations in new (${nCancel}) than proto (${pCancel})`);
   }
-  // Also check running/finished: every animation that finished in proto must finish in new
   const pFin = protoList.filter((a) => a.state === 'finished').length;
-  const nFin = newList.filter((a) => a.state === 'finished').length;
-  if (!allowExtraNew && nFin < pFin) {
+  const nFin = filteredNew.filter((a) => a.state === 'finished').length;
+  if (nFin < pFin) {
     diffs.push(`fewer finished animations in new (${nFin}) than proto (${pFin})`);
   }
   if (diffs.length) {
@@ -470,7 +543,7 @@ try {
         await p.keyboard.press('d');
         await w(p, 40);
       }
-    }, ctx);
+    }, { ...ctx, interrupted: true });
 
     await runPair(`interrupted-skip-keep (${delayMs}ms)`, 600, async (p) => {
       await p.keyboard.press('s');
@@ -541,10 +614,10 @@ try {
     }, { ...ctx, expectCss: [{ type: 'transitionrun', target: 'div.fold' }] });
 
     // 11. View change posts -> guide + lesson add/toggle
-    // (For Guide, prototype has 4 children in .page and new has 5 with #conn; all top 4 match; compare first 6 children -> allowExtraNew: true ONLY for #conn child slide-in)
+    // (For Guide, #conn is the 5th child of .page; allow ONLY that single #conn slide-in extra)
     await runPair(`nav-posts-to-guide (${delayMs}ms)`, 800, async (p) => {
       await p.click('[data-v=guide]');
-    }, { ...ctx, allowExtraNew: true });
+    }, { ...ctx, allowExtraTarget: '#conn' });
 
     await runPair(`guide-lesson-add-toggle (${delayMs}ms)`, 650, async (p) => {
       await p.locator('.sw').first().click();
@@ -567,7 +640,7 @@ try {
       await p.click('[data-v=posts]');
       await w(p, 100);
       await p.click('[data-v=replies]');
-    }, ctx);
+    }, { ...ctx, interrupted: true });
 
     // 13. Live change arriving from an agent
     await pPage.evaluate(() => window.__resetM());
@@ -749,9 +822,10 @@ try {
   await nAuth.evaluate(() => window.__resetM());
   await nAuth.fill('.aiform input[name=key]', 'sk-ant-motion-1234');
   await nAuth.click('.aiform button[type=submit]');
-  await w(nAuth, 600);
+  await settle(nAuth, 500);
   const addKeyAnims = await nAuth.evaluate(() => window.__M.waapi.map((a) => ({ target: a.target, duration: a.duration, state: a.state })));
   assert(addKeyAnims.some((a) => a.target.includes('cai') && a.duration === 420 && a.state === 'finished'), 'saved AI key row should animate in 420ms');
+  assert.equal(await nAuth.locator('#conn select.msel').inputValue(), 'claude-sonnet-5-6');
 
   await nAuth.evaluate(() => window.__resetM());
   await nAuth.click('[data-a=airem]');
