@@ -394,6 +394,7 @@ fn connect_agent(app: &App, cookie: &str, name: &str) -> (String, String, String
     let consent = app.send("GET", &query, cookie, "").ok(200);
     assert!(consent.body.contains("name=viewport") && consent.body.contains("class=oauth-consent"));
     assert!(consent.header("content-security-policy").contains("font-src 'self'"));
+    assert_eq!(consent.header("referrer-policy"), "same-origin");
     assert!(consent.body.contains("Mona Sans") && consent.body.contains("prefers-color-scheme: dark"));
     let nonce = consent.body.split_once("name=consent value=\"").unwrap().1.split('"').next().unwrap();
     let headers = format!("{cookie}{FORM}origin: {PUBLIC}\r\n");
@@ -566,4 +567,25 @@ fn mcp_guide_targets_posts_and_reconciliation() {
 #[test]
 fn oauth_migration_matches_the_pinned_engine() {
     assert_eq!(include_str!("../migrations/0005_oauth.sql"), mote_auth::oauth::SCHEMA);
+}
+
+#[test]
+fn consent_styles_only_reference_served_page_assets() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let page = app.send("GET", "/", "", "").ok(200);
+    if page.body.contains("Run <code>mote ui</code> to build the interface.") {
+        // The server branch embeds a placeholder until the page branch is merged.
+        return;
+    }
+    let css = include_str!("../src/consent.css");
+    let mut assets = 0;
+    for value in css.split("url(").skip(1) {
+        let asset = value.split_once(')').expect("complete CSS url()").0.trim().trim_matches(['"', '\'']);
+        if asset.starts_with("/assets/") {
+            app.send("HEAD", asset, "", "").ok(200);
+            assets += 1;
+        }
+    }
+    assert!(assets >= 2, "expected both Mona Sans subsets");
 }

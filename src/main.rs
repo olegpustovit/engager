@@ -70,7 +70,11 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
         c.header("cache-control", "no-store");
         return app.mcp.handle(r, c).await;
     }
-    if let Some(reply) = app.oauth.handle(r, c, account::oauth_subject).await {
+    if let Some(mut reply) = app.oauth.handle(r, c, account::oauth_subject).await {
+        if (r.method, r.path, reply.status) == ("GET", "/authorize", 200) {
+            // Chromium sends a null Origin for a form under no-referrer. Consent requires a same-origin POST.
+            reply.extra = "Cache-Control: no-store\r\nPragma: no-cache\r\nReferrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\n";
+        }
         return reply;
     }
     let page_api = r.path == "/api" || r.path.starts_with("/api/") || r.path.starts_with("/_blob/");
