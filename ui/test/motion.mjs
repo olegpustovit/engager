@@ -417,15 +417,15 @@ try {
       await p.locator('.r').nth(2).click();
     }, ctx);
 
-    await runPair(`next-prev-jk (${delayMs}ms)`, 650, async (p) => {
+    await runPair(`next-prev-jk (${delayMs}ms)`, 500, async (p) => {
       await p.keyboard.press('j');
-      await w(p, 520);
+      await settle(p, 460);
       await p.keyboard.press('k');
     }, ctx);
 
-    await runPair(`next-prev-arrows (${delayMs}ms)`, 650, async (p) => {
+    await runPair(`next-prev-arrows (${delayMs}ms)`, 500, async (p) => {
       await p.keyboard.press('ArrowDown');
-      await w(p, 520);
+      await settle(p, 460);
       await p.keyboard.press('ArrowUp');
     }, ctx);
 
@@ -498,10 +498,10 @@ try {
     }, ctx);
 
     // 9. Drafts: keyboard j/k, create, AI thinking pulse, marks fade-in, undo, copy, posted (fly to Posts nav), delete
-    await runPair(`drafts-jk (${delayMs}ms)`, 600, async (p) => {
+    await runPair(`drafts-jk (${delayMs}ms)`, 500, async (p) => {
       await p.keyboard.press('Escape');
       await p.keyboard.press('j');
-      await w(p, 480);
+      await settle(p, 460);
       await p.keyboard.press('k');
     }, ctx);
 
@@ -515,7 +515,7 @@ try {
 
     await runPair(`draft-create-copy-posted (${delayMs}ms)`, 1350, async (p) => {
       await p.click('#dl .new');
-      await w(p, 600);
+      await settle(p, 460);
       await p.keyboard.insertText('Motion test post');
       await w(p, 50);
       const [pop] = await Promise.all([p.context().waitForEvent('page'), p.click('#dcopy')]);
@@ -526,7 +526,7 @@ try {
 
     await runPair(`draft-delete-and-undo (${delayMs}ms)`, 750, async (p) => {
       await p.locator('#dl .r').nth(1).click();
-      await w(p, 600);
+      await settle(p, 460);
       await p.click('[data-a=ddel]');
       await w(p, 120);
       await p.click('[data-a=undo]');
