@@ -1,90 +1,75 @@
-//! What every resource shares: replies, keyset paging and writes that announce themselves.
 use crate::CHANGES;
 use mote::{
-    http::{Body, Reply},
+    http::{Body, Ctx, Reply},
     json as j,
     log::{self, F},
 };
 use mote_pg as pg;
+use std::{borrow::Cow, io};
 
 pub fn json(status: u16) -> Reply {
     Reply { status, ctype: "application/json", extra: "", body: Body::Out }
 }
 
-pub fn error(status: u16, body: &'static str) -> Reply {
-    Reply { status, ctype: "application/json", extra: "", body: Body::Static(body.as_bytes()) }
+pub fn text(status: u16, body: &'static [u8]) -> Reply {
+    Reply { status, ctype: "text/plain; charset=utf-8", extra: "", body: Body::Static(body) }
 }
 
-pub fn not_found() -> Reply {
-    error(404, r#"{"error":"not_found"}"#)
+pub fn const_json(status: u16, body: &'static [u8]) -> Reply {
+    Reply { status, ctype: "application/json", extra: "", body: Body::Static(body) }
 }
 
-/// The one place a failed request is logged.
-pub fn internal(e: pg::Error) -> Reply {
-    log::event("error", "request failed", &[("error", F::S(&e.to_string()))]);
-    error(500, r#"{"error":"internal"}"#)
+pub fn error(c: &mut Ctx, status: u16, code: &str, message: &str) -> Reply {
+    c.out.clear();
+    c.out.extend_from_slice(b"{\"error\":");
+    j::str(&mut c.out, code.as_bytes());
+    c.out.extend_from_slice(b",\"message\":");
+    j::str(&mut c.out, message.as_bytes());
+    c.out.push(b'}');
+    json(status)
 }
 
-/// `{"items":[…],"next":…}`, newest first. `?limit=20&cursor=41` asks for what is below id 41.
-pub struct Page<'a> {
-    pub limit: i64,
-    pub below: i64,
-    out: &'a mut Vec<u8>,
-    sent: i64,
-    next: Option<i64>,
-    last: i64,
+pub fn not_found(c: &mut Ctx) -> Reply {
+    error(c, 404, "not_found", "That item was not found.")
 }
 
-impl<'a> Page<'a> {
-    pub fn open(query: &str, out: &'a mut Vec<u8>) -> Option<Self> {
-        let (mut limit, mut below) = (20, i64::MAX);
-        for pair in query.split('&') {
-            match pair.split_once('=') {
-                Some(("limit", n)) => limit = n.parse().ok().filter(|n| (1..=100).contains(n))?,
-                Some(("cursor", n)) => below = n.parse().ok()?,
-                _ => {}
-            }
-        }
-        out.extend_from_slice(b"{\"items\":[");
-        Some(Self { limit, below, out, sent: 0, next: None, last: 0 })
+pub fn sign_in() -> Reply {
+    const_json(401, br#"{"error":"sign_in"}"#)
+}
+
+pub fn internal(c: &mut Ctx, e: pg::Error) -> Reply {
+    // Database errors can contain private values. Log only the SQL state.
+    log::event("error", "database request failed", &[("state", F::S(e.sqlstate().unwrap_or("io")))]);
+    error(c, 500, "internal", "Engager could not reach its data. Try again.")
+}
+
+pub fn missing_row() -> pg::Error {
+    io::Error::other("expected a row").into()
+}
+
+pub async fn finish(mut tx: pg::Transaction<'_>, changed: bool) -> Result<(), pg::Error> {
+    if changed {
+        tx.notify(CHANGES, "").await?;
     }
-
-    /// Takes the rows of a query for `limit + 1` of them: the extra one only says that more follow.
-    pub fn row(&mut self, id: i64, write: impl FnOnce(&mut Vec<u8>)) {
-        if self.sent == self.limit {
-            self.next = Some(self.last);
-            return;
-        }
-        if self.sent > 0 {
-            self.out.push(b',');
-        }
-        write(self.out);
-        (self.sent, self.last) = (self.sent + 1, id);
-    }
-
-    pub fn close(self) {
-        self.out.extend_from_slice(b"],\"next\":");
-        match self.next {
-            Some(id) => j::num(self.out, id, 1),
-            None => self.out.extend_from_slice(b"null"),
-        }
-        self.out.push(b'}');
-    }
+    tx.commit().await
 }
 
-/// Commits a write and announces it in the same transaction, or rolls it back and keeps the connection.
-pub async fn finish(mut tx: pg::Transaction<'_>, done: Result<u32, pg::Error>) -> Result<u32, pg::Error> {
-    match done {
-        Ok(rows) => {
-            if rows > 0 {
-                tx.notify(CHANGES, "").await?;
-            }
-            tx.commit().await?;
-            Ok(rows)
-        }
-        Err(e) => {
-            tx.rollback().await?;
-            Err(e)
-        }
+pub fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').filter_map(|s| s.split_once('=')).find_map(|(k, v)| (k == name).then_some(v))
+}
+
+pub fn decode(text: &str, form: bool) -> Option<Cow<'_, str>> {
+    if !text.contains('%') && !(form && text.contains('+')) {
+        return Some(Cow::Borrowed(text));
     }
+    let mut bytes = text.bytes();
+    let mut decoded = Vec::with_capacity(text.len());
+    while let Some(b) = bytes.next() {
+        decoded.push(match b {
+            b'%' => (bytes.next()? as char).to_digit(16)? as u8 * 16 + (bytes.next()? as char).to_digit(16)? as u8,
+            b'+' if form => b' ',
+            _ => b,
+        });
+    }
+    String::from_utf8(decoded).ok().map(Cow::Owned)
 }

@@ -9,12 +9,16 @@ publish = false
 count = ["mote/count"]
 
 [dependencies]
-mote = { path = "/home/snowbear/.local/share/agentpack/projects/mote/crates/mote" }
-mote-pg = { path = "/home/snowbear/.local/share/agentpack/projects/mote/crates/mote-pg", features = ["listen"] }
+mote = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote" }
+mote-pg = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-pg", features = ["listen"] }
+
+mote-auth = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-auth", features = ["tls"] }
+mote-files = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-files" }
+mote-tls = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-tls" }
 
 [dev-dependencies]
 # `mote_pg::test` gives each test a schema of its own.
-mote-pg = { path = "/home/snowbear/.local/share/agentpack/projects/mote/crates/mote-pg", features = ["test"] }
+mote-pg = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-pg", features = ["test"] }
 
 [workspace]
 
