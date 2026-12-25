@@ -703,13 +703,25 @@ window.engager = {
   async removeConnection(id) {
     await apiFetch('/api/connections/' + encodeURIComponent(id), { method: 'DELETE' });
   },
-  async saveAiKey({ provider, key, model }) {
+  async saveAiKey({ provider, key }) {
     const res = await apiFetch('/api/ai/key', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ provider, key, model }),
+      body: JSON.stringify({ provider, key }),
     });
-    if (me) me.ai = res?.provider ? res : { provider, model, hint: key.slice(-4) };
+    const model = res?.model || '';
+    const models = Array.isArray(res?.models) ? res.models : (model ? [model] : []);
+    if (me) me.ai = { provider: res?.provider || provider, model, hint: res?.hint || key.slice(-4) };
+    broadcast({ type: 'ai_changed' });
+    return { ai: me?.ai, models };
+  },
+  async setAiModel(model) {
+    const res = await apiFetch('/api/ai/key', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model }),
+    });
+    if (me?.ai) me.ai.model = res?.model || model;
     broadcast({ type: 'ai_changed' });
     return me?.ai;
   },

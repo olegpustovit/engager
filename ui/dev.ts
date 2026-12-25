@@ -39,9 +39,9 @@ const MIME: Record<string, string> = {
 };
 
 const PROVIDERS: Record<string, string[]> = {
-  anthropic: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001"],
-  openai: ["gpt-4.1-mini", "gpt-4.1", "o4-mini"],
-  openrouter: ["anthropic/claude-sonnet-4-6", "openai/gpt-4.1-mini"],
+  anthropic: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"],
+  openai: ["gpt-5.4-mini", "gpt-5.4", "o4-mini"],
+  openrouter: ["anthropic/claude-sonnet-5-6", "openai/gpt-5.4-mini"],
 };
 
 function todayIso(): string {
@@ -742,7 +742,19 @@ const server = Bun.serve({
     if (path === "/api/ai/key") {
       if (method === "PUT") {
         const body = await req.json().catch(() => null);
-        if (!body || !PROVIDERS[body.provider]) {
+        if (!body || typeof body !== "object") {
+          return errResp(400, "invalid_body", "Invalid JSON.");
+        }
+        // Change model only on an existing key
+        if (body.model && !body.provider && !body.key) {
+          if (!state.ai) return errResp(409, "no_key", "Add an AI key first.");
+          if (typeof body.model !== "string" || !body.model.trim()) {
+            return errResp(400, "invalid_model", "Choose a model.");
+          }
+          state.ai = { ...state.ai, model: body.model.trim() };
+          return json({ model: state.ai.model });
+        }
+        if (!PROVIDERS[body.provider]) {
           return errResp(400, "invalid_provider", "Choose Anthropic, OpenAI, or OpenRouter.");
         }
         if (!body.key || typeof body.key !== "string" || body.key.trim().length < 4) {
@@ -751,15 +763,15 @@ const server = Bun.serve({
         if (body.key.includes("bad-key")) {
           return errResp(400, "invalid_key", "That API key was rejected by the provider.");
         }
-        if (!body.model || typeof body.model !== "string" || !body.model.trim()) {
-          return errResp(400, "invalid_model", "Enter a model name.");
-        }
+        const models = PROVIDERS[body.provider];
+        const model =
+          typeof body.model === "string" && body.model.trim() ? body.model.trim() : models[0];
         state.ai = {
           provider: body.provider,
-          model: body.model.trim(),
+          model,
           hint: body.key.trim().slice(-4),
         };
-        return json(state.ai);
+        return json({ model, models });
       }
       if (method === "DELETE") {
         state.ai = null;

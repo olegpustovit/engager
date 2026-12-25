@@ -8,7 +8,7 @@ const shotDir = process.env.SHOT_DIR || '';
 if (shotDir) fs.mkdirSync(shotDir, { recursive: true });
 const snap = (p, name) => (shotDir ? p.screenshot({ path: path.join(shotDir, name + '.png') }) : Promise.resolve());
 
-const AI = { provider: 'anthropic', model: 'claude-sonnet-4-6', hint: '9876' };
+const AI = { provider: 'anthropic', model: 'claude-sonnet-5-6', hint: '9876' };
 const draftSeed = [
   {
     path: 'drafts/a1',
@@ -267,11 +267,44 @@ try {
   await w(pConn, 150);
   assert.equal(await pConn.evaluate(() => navigator.clipboard.readText()), h.baseUrl + '/mcp');
 
-  // Remove connected agent
-  await pConn.click('[data-a=connrem]');
-  await w(pConn, 300);
+  assert(connText.includes('Run this once in your terminal'), 'MCP short instruction missing');
+
+  // Race-proof connrem: reload agent list while removing row 1 + rapid second remove must not revive row 1 or wipe row 2
+  await h.reset({
+    ops: draftSeed,
+    ai: null,
+    connections: [
+      { id: 'c1', name: 'Agent One', created: '2026-12-20T10:00:00Z', lastUsed: '2026-12-24T09:15:00Z' },
+      { id: 'c2', name: 'Agent Two', created: '2026-12-21T10:00:00Z', lastUsed: '2026-12-24T09:20:00Z' },
+    ],
+  });
+  await pConn.reload();
+  await pConn.waitForSelector('#conn .cagent', { timeout: 10000 });
+  // Delay DELETE /api/connections/c1 so loadConnections() runs while DELETE is in flight AND during the 220ms fade-out
+  await pConn.route('**/api/connections/c1', async (route) => {
+    await new Promise((r) => setTimeout(r, 120));
+    await route.continue();
+  });
+  await pConn.click('[data-a=connrem][data-v=c1]');
+  await w(pConn, 40);
+  // Trigger a concurrent reload of connections while c1 delete is in flight
+  await pConn.evaluate(() => loadConnections());
+  await w(pConn, 120);
+  // Trigger another reload while c1 row is mid-fade-out
+  await pConn.evaluate(() => loadConnections());
+  await w(pConn, 350);
+  await pConn.unroute('**/api/connections/c1');
+  assert.equal(await pConn.locator('#conn .cagent[data-cid=c1]').count(), 0, 'c1 must not come back on reload');
+  assert.equal(await pConn.locator('#conn .cagent[data-cid=c2]').count(), 1, 'c2 must stay intact');
+
+  // Remove remaining agent -> shows empty message
+  await pConn.click('[data-a=connrem][data-v=c2]');
+  await w(pConn, 400);
   assert((await pConn.locator('#conn').innerText()).includes('No agents connected.'));
   assert.equal((await h.state()).connections.length, 0);
+
+  // AI key form has ONLY provider, key, Save (no model text input)
+  assert.equal(await pConn.locator('.aiform input[name=model]').count(), 0, 'model input should not be in add-key form');
 
   // Invalid AI key shows error
   await pConn.fill('.aiform input[name=key]', 'sk-bad-key-1234');
@@ -279,11 +312,15 @@ try {
   await w(pConn, 300);
   assert((await pConn.locator('#aierr').innerText()).includes('rejected'));
 
-  // Valid AI key saves, shows hint, and enables Proofread in Drafts
+  // Valid AI key saves without model -> server picks default & returns model list -> quiet select updates model via PUT {model}
   await pConn.fill('.aiform input[name=key]', 'sk-ant-valid-key-4321');
   await pConn.click('.aiform button[type=submit]');
-  await w(pConn, 400);
+  await w(pConn, 450);
   assert((await pConn.locator('#conn').innerText()).includes('••••4321'));
+  assert.equal(await pConn.locator('#conn select.msel').inputValue(), 'claude-sonnet-5-6');
+  await pConn.selectOption('#conn select.msel', 'claude-opus-5-6');
+  await w(pConn, 300);
+  assert.equal((await h.state()).ai.model, 'claude-opus-5-6', 'PUT /api/ai/key {model} should update model');
   await pConn.click('[data-v=drafts]');
   await w(pConn, 300);
   assert(await pConn.locator('[data-a=dproof]').isVisible(), 'Proofread should appear after saving AI key');

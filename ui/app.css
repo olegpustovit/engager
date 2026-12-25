@@ -174,6 +174,9 @@ body.auth #count,body.auth #nav,body.auth #queue,body.auth #veil,body.auth #save
 .conn .aiform input:focus-visible{border-radius:24px;outline-offset:0}
 .conn .aiform button[type=submit]{height:48px;padding:0 22px;border-radius:24px;background:var(--ink);color:var(--sky);font-weight:600}
 .conn .aiform button[disabled]{opacity:.5;cursor:default}
+.conn .msel{height:40px;padding:0 12px;border-radius:20px;background:var(--press);color:var(--ink);cursor:pointer;max-width:100%}
+.conn .msel:hover{background:color-mix(in srgb,var(--ink) 12%,transparent)}
+.conn .caimeta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;min-width:0}
 .conn .keys{margin-left:-14px}
 .conn .cerr{color:var(--lit);font-size:14px}
 @media(max-width:860px){.conn .crow{grid-template-columns:minmax(0,1fr)}.conn .crow>b{padding-top:0}}

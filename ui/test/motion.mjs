@@ -269,7 +269,7 @@ const latinWoff2 = fs.readFileSync(path.join(UI_DIR, 'fonts/mona-sans-latin.woff
 const extWoff2 = fs.readFileSync(path.join(UI_DIR, 'fonts/mona-sans-latin-ext.woff2'));
 
 const h = await createHarness();
-const AI = { provider: 'anthropic', model: 'claude-sonnet-4-6', hint: 'test' };
+const AI = { provider: 'anthropic', model: 'claude-sonnet-5-6', hint: 'test' };
 
 // Helper page for pixel analysis of canvas screenshots
 const pxCtx = await h.browser.newContext();

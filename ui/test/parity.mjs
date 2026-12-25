@@ -86,7 +86,7 @@ await new Promise((res) => protoSrv.listen(0, '127.0.0.1', res));
 const protoUrl = 'http://127.0.0.1:' + protoSrv.address().port;
 
 const h = await createHarness();
-const AI = { provider: 'anthropic', model: 'claude-sonnet-4-6', hint: 'test' };
+const AI = { provider: 'anthropic', model: 'claude-sonnet-5-6', hint: 'test' };
 
 // Helper page to compare two PNG buffers pixel-by-pixel via Canvas2D inside Chromium
 const cmpCtx = await h.browser.newContext();

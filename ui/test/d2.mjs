@@ -2,7 +2,7 @@ import assert from 'assert';
 import { createHarness, w } from './lib.mjs';
 
 const h = await createHarness();
-const AI = { provider: 'anthropic', model: 'claude-sonnet-4-6', hint: 'test' };
+const AI = { provider: 'anthropic', model: 'claude-sonnet-5-6', hint: 'test' };
 const mk = (id, text, c) => ({
   path: 'drafts/' + id,
   body: {
