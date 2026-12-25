@@ -1,0 +1,854 @@
+// In-memory Engager contract server for development and tests.
+// Reads private seed data from prototype/seed/ops.json (outside git) when present.
+import { existsSync, readFileSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
+
+const uiDir = resolve(import.meta.dir);
+const distDir = join(uiDir, "dist");
+
+const args = new Set(process.argv.slice(2));
+const serveDist = args.has("--dist") || process.env.ENGAGER_DIST === "1";
+const enableTest = args.has("--test") || process.env.ENGAGER_TEST === "1";
+const portArg = process.argv.find((a) => a.startsWith("--port="))?.slice(7);
+const port = Number(portArg || process.env.PORT || 5173);
+const host = process.env.HOST || "127.0.0.1";
+
+const CSP =
+  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const BLOB_CSP = "sandbox; default-src 'none'";
+const KINDS = new Set(["targets", "lessons", "posts", "drafts", "guide"]);
+const ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const MAX_DOC_BYTES = 256 * 1024;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
+const MAX_AI_PROMPT_BYTES = 100 * 1024;
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+};
+
+const PROVIDERS: Record<string, string[]> = {
+  anthropic: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001"],
+  openai: ["gpt-4.1-mini", "gpt-4.1", "o4-mini"],
+  openrouter: ["anthropic/claude-sonnet-4-6", "openai/gpt-4.1-mini"],
+};
+
+function todayIso(): string {
+  const d = new Date();
+  return (
+    d.getFullYear() +
+    "-" +
+    String(d.getMonth() + 1).padStart(2, "0") +
+    "-" +
+    String(d.getDate()).padStart(2, "0")
+  );
+}
+
+function defaultGuide() {
+  return {
+    x: 15,
+    linkedin: 15,
+    min: 0,
+    max: 50000,
+    who: "",
+    topics: "",
+    skip: "",
+    voice: "",
+    own: "",
+    facts: "",
+    by: "me",
+    updated: todayIso(),
+  };
+}
+
+function isGuideUntouched(g: any): boolean {
+  if (!g) return true;
+  return (
+    g.x === 15 &&
+    g.linkedin === 15 &&
+    g.min === 0 &&
+    g.max === 50000 &&
+    !g.who &&
+    !g.topics &&
+    !g.skip &&
+    !g.voice &&
+    !g.own &&
+    !g.facts
+  );
+}
+
+function clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v));
+}
+
+function deepMerge(a: any, b: any): any {
+  const out = a && typeof a === "object" && !Array.isArray(a) ? { ...a } : {};
+  for (const k of Object.keys(b)) {
+    const v = b[k];
+    out[k] =
+      v && typeof v === "object" && !Array.isArray(v)
+        ? deepMerge(out[k] || {}, v)
+        : v;
+  }
+  return out;
+}
+
+function findSeedPath(): string | null {
+  const candidates = [
+    process.env.SEED_FILE,
+    resolve(uiDir, "../prototype/seed/ops.json"),
+    "/home/snowbear/projects/engager/prototype/seed/ops.json",
+  ].filter(Boolean) as string[];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+const seedPath = findSeedPath();
+const baseSeed: Array<{ path: string; body: any }> = seedPath
+  ? JSON.parse(readFileSync(seedPath, "utf8"))
+  : [];
+
+type DocEntry = { body: any; rev: number };
+type FileEntry = { id: string; name: string; contentType: string; bytes: Uint8Array; created: string };
+type ConnEntry = { id: string; name: string; created: string; lastUsed: string | null };
+
+interface State {
+  rev: number;
+  docs: Record<string, Map<string, DocEntry>>;
+  gone: Map<string, number>; // "kind/id" -> rev
+  files: Map<string, FileEntry>;
+  user: { name: string; email: string };
+  ai: { provider: string; model: string; hint: string } | null;
+  connections: ConnEntry[];
+  signedIn: boolean;
+  validToken: string;
+  strictAuth: boolean;
+  syncCalls: number;
+  aiConfig: {
+    delayMs: number;
+    status: number;
+    error: string;
+    message: string;
+    mode: "auto" | "fixed";
+    fixedText: string;
+    prompts: string[];
+  };
+  failQueue: Array<{ match: string; status: number; error: string; message?: string; drop?: boolean }>;
+}
+
+const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+const enc = new TextEncoder();
+
+function broadcastRev(r: number) {
+  const chunk = enc.encode(`data: ${r}\n\n`);
+  for (const c of [...sseClients]) {
+    try {
+      c.enqueue(chunk);
+    } catch {
+      sseClients.delete(c);
+    }
+  }
+}
+
+function dropAllSse() {
+  for (const c of [...sseClients]) {
+    try {
+      c.close();
+    } catch {}
+    sseClients.delete(c);
+  }
+}
+
+let state: State;
+
+function resetState(opts: {
+  useSeed?: boolean;
+  ops?: Array<{ path: string; body: any }>;
+  signedIn?: boolean;
+  strictAuth?: boolean;
+  ai?: { provider: string; model: string; hint: string } | null;
+  connections?: ConnEntry[];
+} = {}) {
+  state = {
+    rev: 1,
+    docs: {
+      targets: new Map(),
+      lessons: new Map(),
+      posts: new Map(),
+      drafts: new Map(),
+      guide: new Map(),
+    },
+    gone: new Map(),
+    files: new Map(),
+    user: { name: "Dev User", email: "dev@engager.local" },
+    ai: opts.ai !== undefined ? opts.ai : null,
+    connections: opts.connections ?? [
+      { id: "conn-claude", name: "Claude Code", created: "2026-12-20T10:00:00Z", lastUsed: "2026-12-24T09:15:00Z" },
+    ],
+    signedIn: opts.signedIn ?? !args.has("--signed-out"),
+    validToken: "dev-session-1",
+    strictAuth: opts.strictAuth ?? args.has("--strict-auth"),
+    syncCalls: 0,
+    aiConfig: {
+      delayMs: 80,
+      status: 200,
+      error: "",
+      message: "",
+      mode: "auto",
+      fixedText: "",
+      prompts: [],
+    },
+    failQueue: [],
+  };
+
+  state.docs.guide.set("main", { body: defaultGuide(), rev: 1 });
+
+  const initial = [...(opts.useSeed === false ? [] : baseSeed), ...(opts.ops || [])];
+  for (const item of initial) {
+    if (!item?.path || !item.body) continue;
+    const [kind, id] = item.path.split("/");
+    if (KINDS.has(kind) && id) {
+      state.docs[kind].set(id, { body: clone(item.body), rev: 1 });
+    }
+  }
+}
+
+resetState();
+
+function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...extra,
+    },
+  });
+}
+
+function errResp(status: number, code: string, message: string): Response {
+  return json({ error: code, message }, status);
+}
+
+function getCookie(req: Request, name: string): string | null {
+  const raw = req.headers.get("cookie") || "";
+  for (const part of raw.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return rest.join("=");
+  }
+  return null;
+}
+
+function isAuthenticated(req: Request): boolean {
+  if (!state.signedIn) return false;
+  const tok = getCookie(req, "engager_session");
+  if (tok === "out") return false;
+  if (state.strictAuth) return tok === state.validToken;
+  return true;
+}
+
+function sameOriginOk(req: Request): boolean {
+  if (req.method === "GET" || req.method === "HEAD") return true;
+  const origin = req.headers.get("origin");
+  if (!origin) return true;
+  const hostHdr = req.headers.get("host");
+  try {
+    return new URL(origin).host === hostHdr;
+  } catch {
+    return false;
+  }
+}
+
+function validateDocPath(kind: string, id: string): string | null {
+  if (!KINDS.has(kind)) return "Unknown document kind.";
+  if (!ID_RE.test(id)) return "Invalid document id.";
+  if (kind === "guide" && id !== "main") return "Guide id must be main.";
+  return null;
+}
+
+function validateUrlField(u: unknown): boolean {
+  if (u == null || u === "") return true;
+  return typeof u === "string" && /^https?:\/\//i.test(u);
+}
+
+function validateDocBody(kind: string, body: any): string | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return "Document body must be a JSON object.";
+  }
+  if (Buffer.byteLength(JSON.stringify(body)) > MAX_DOC_BYTES) {
+    return "Document exceeds 256 KB limit.";
+  }
+  if (kind === "targets") {
+    if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
+    if (body.status && !["todo", "done", "skipped"].includes(body.status)) return "Invalid status.";
+    if (body.day && !/^\d{4}-\d{2}-\d{2}$/.test(body.day)) return "Invalid day.";
+    if (!validateUrlField(body.url) || !validateUrlField(body.replyUrl)) return "Invalid URL.";
+  } else if (kind === "drafts") {
+    if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
+    if (body.status && !["draft", "posted"].includes(body.status)) return "Invalid status.";
+    if (!validateUrlField(body.url)) return "Invalid URL.";
+  } else if (kind === "posts") {
+    if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
+    if (body.kind && !["post", "reply"].includes(body.kind)) return "Invalid post kind.";
+    if (!validateUrlField(body.url)) return "Invalid URL.";
+  } else if (kind === "lessons") {
+    if (body.kind && !["find", "write"].includes(body.kind)) return "Invalid lesson kind.";
+  }
+  return null;
+}
+
+function nextFail(path: string, method: string) {
+  const key = `${method} ${path}`;
+  const idx = state.failQueue.findIndex((f) => key.includes(f.match) || path.includes(f.match));
+  if (idx < 0) return null;
+  return state.failQueue.splice(idx, 1)[0];
+}
+
+function autoAiAnswer(prompt: string): string {
+  if (prompt.includes("Return JSON only: {\"lines\":[...]")) {
+    const raw = prompt.slice(prompt.lastIndexOf("\n\n") + 2);
+    const lines: string[] = JSON.parse(raw);
+    const fixed = lines.map((l) =>
+      l
+        .replace(/\bconectors\b/g, "connectors")
+        .replace(/\ba afternoon\b/g, "an afternoon")
+        .replace(/\ba eror\b/g, "an error"),
+    );
+    return JSON.stringify({ lines: fixed });
+  }
+  return JSON.stringify({ text: "I replaced three connectors with one server.\n\nWould do it again." });
+}
+
+function serveStatic(pathname: string): Response {
+  const base = serveDist ? distDir : uiDir;
+  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\//, "");
+
+  // Reject path traversal
+  const target = resolve(base, rel);
+  if (!target.startsWith(base)) {
+    return new Response("not found", { status: 404 });
+  }
+
+  // Known static files
+  if (
+    pathname !== "/" &&
+    existsSync(target) &&
+    !pathname.endsWith("/") &&
+    (serveDist
+      ? pathname.startsWith("/assets/")
+      : /^\/(app\.css|claude\.js|bloom\.js|motion\.js|data\.js|app\.js|drafts\.js|start\.js|fonts\/[^/]+\.woff2)$/.test(pathname))
+  ) {
+    const ext = extname(target);
+    const bytes = readFileSync(target);
+    const cache = pathname.startsWith("/assets/")
+      ? "public, max-age=31536000, immutable"
+      : "no-cache";
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "content-type": MIME[ext] || "application/octet-stream",
+        "cache-control": cache,
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+
+  if (pathname.startsWith("/assets/")) {
+    return new Response("not found", { status: 404, headers: { "content-type": "text/plain" } });
+  }
+
+  const indexPath = join(base, "index.html");
+  if (!existsSync(indexPath)) {
+    return new Response("Run bun run build first", { status: 500 });
+  }
+  return new Response(readFileSync(indexPath), {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-cache",
+      "content-security-policy": CSP,
+      "referrer-policy": "same-origin",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+const server = Bun.serve({
+  hostname: host,
+  port,
+  idleTimeout: 255,
+  async fetch(req) {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const method = req.method;
+
+    // Health check (no auth)
+    if (method === "GET" && path === "/healthz") {
+      return new Response("ok", { status: 200, headers: { "content-type": "text/plain" } });
+    }
+
+    // Test control endpoints (only when --test / ENGAGER_TEST=1)
+    if (enableTest && path.startsWith("/__test/")) {
+      if (method === "POST" && path === "/__test/reset") {
+        const body = await req.json().catch(() => ({}));
+        dropAllSse();
+        resetState(body);
+        return json({ ok: true, rev: state.rev });
+      }
+      if (method === "POST" && path === "/__test/auth") {
+        const body = await req.json();
+        state.signedIn = !!body.signedIn;
+        if (!state.signedIn) dropAllSse();
+        return json({ ok: true, signedIn: state.signedIn });
+      }
+      if (method === "POST" && path === "/__test/mutate") {
+        const body = await req.json();
+        const ops = Array.isArray(body) ? body : [body];
+        for (const op of ops) {
+          const [kind, id] = String(op.path || "").split("/");
+          if (!KINDS.has(kind) || !id) continue;
+          state.rev++;
+          if (op.op === "delete") {
+            state.docs[kind].delete(id);
+            state.gone.set(`${kind}/${id}`, state.rev);
+          } else {
+            state.gone.delete(`${kind}/${id}`);
+            const next =
+              op.op === "patch"
+                ? deepMerge(state.docs[kind].get(id)?.body || {}, op.body)
+                : clone(op.body);
+            state.docs[kind].set(id, { body: next, rev: state.rev });
+          }
+        }
+        if (!body.silent) broadcastRev(state.rev);
+        return json({ ok: true, rev: state.rev });
+      }
+      if (method === "POST" && path === "/__test/drop-sse") {
+        dropAllSse();
+        return json({ ok: true });
+      }
+      if (method === "POST" && path === "/__test/ai") {
+        const body = await req.json();
+        Object.assign(state.aiConfig, body);
+        return json({ ok: true });
+      }
+      if (method === "POST" && path === "/__test/fail") {
+        const body = await req.json();
+        if (Array.isArray(body)) state.failQueue.push(...body);
+        else state.failQueue.push(body);
+        return json({ ok: true, queued: state.failQueue.length });
+      }
+      if (method === "GET" && path === "/__test/state") {
+        const flat: Record<string, any> = {};
+        for (const kind of KINDS) {
+          for (const [id, entry] of state.docs[kind].entries()) {
+            flat[`${kind}/${id}`] = entry.body;
+          }
+        }
+        return json({
+          rev: state.rev,
+          signedIn: state.signedIn,
+          syncCalls: state.syncCalls,
+          ai: state.ai,
+          connections: state.connections,
+          files: [...state.files.keys()],
+          prompts: state.aiConfig.prompts,
+          docs: flat,
+        });
+      }
+      return errResp(404, "not_found", "Unknown test endpoint.");
+    }
+
+    // Auth endpoints
+    if (method === "GET" && (path === "/auth/login" || path === "/auth/callback")) {
+      const next = url.searchParams.get("next") || "/";
+      const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+      state.signedIn = true;
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: safeNext,
+          "set-cookie": `engager_session=${state.validToken}; HttpOnly; SameSite=Lax; Path=/`,
+        },
+      });
+    }
+    if (method === "POST" && path === "/auth/logout") {
+      if (!sameOriginOk(req)) return errResp(403, "origin", "Request blocked.");
+      state.signedIn = false;
+      dropAllSse();
+      return json(
+        { ok: true },
+        200,
+        { "set-cookie": "engager_session=out; HttpOnly; SameSite=Lax; Path=/; Max-Age=0" },
+      );
+    }
+
+    // Same-origin check on mutating requests
+    if (!sameOriginOk(req)) {
+      return errResp(403, "origin", "Request blocked.");
+    }
+
+    // Fault injection for tests
+    if (enableTest && (path.startsWith("/api/") || path.startsWith("/_blob/"))) {
+      const f = nextFail(path, method);
+      if (f) {
+        return errResp(f.status, f.error, f.message || f.error);
+      }
+    }
+
+    // Protected API and blob routes
+    if (path.startsWith("/api/") || path.startsWith("/_blob/")) {
+      if (!isAuthenticated(req)) {
+        return json({ error: "sign_in" }, 401);
+      }
+    }
+
+    // GET /api/me
+    if (method === "GET" && path === "/api/me") {
+      return json({ name: state.user.name, email: state.user.email, ai: state.ai });
+    }
+
+    // GET /api/sync?since=N
+    if (method === "GET" && path === "/api/sync") {
+      state.syncCalls++;
+      const since = Math.max(0, parseInt(url.searchParams.get("since") || "0", 10) || 0);
+      const outDocs: Array<[string, string, any]> = [];
+      const outGone: Array<[string, string]> = [];
+
+      if (since === 0) {
+        // targets: newest 1000 by day
+        const targets = [...state.docs.targets.entries()]
+          .sort((a, b) => String(b[1].body.day || "").localeCompare(String(a[1].body.day || "")))
+          .slice(0, 1000);
+        for (const [id, e] of targets) outDocs.push(["targets", id, e.body]);
+
+        // posts: newest 1000 by date
+        const posts = [...state.docs.posts.entries()]
+          .sort((a, b) => String(b[1].body.date || "").localeCompare(String(a[1].body.date || "")))
+          .slice(0, 1000);
+        for (const [id, e] of posts) outDocs.push(["posts", id, e.body]);
+
+        for (const kind of ["lessons", "drafts", "guide"]) {
+          for (const [id, e] of state.docs[kind].entries()) {
+            outDocs.push([kind, id, e.body]);
+          }
+        }
+      } else {
+        for (const kind of KINDS) {
+          for (const [id, e] of state.docs[kind].entries()) {
+            if (e.rev > since) outDocs.push([kind, id, e.body]);
+          }
+        }
+        for (const [p, r] of state.gone.entries()) {
+          if (r > since) {
+            const [kind, id] = p.split("/");
+            outGone.push([kind, id]);
+          }
+        }
+      }
+      return json({ rev: state.rev, docs: outDocs, gone: outGone });
+    }
+
+    // GET /api/events (SSE)
+    if (method === "GET" && path === "/api/events") {
+      let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          ctrl = c;
+          sseClients.add(c);
+          c.enqueue(enc.encode(`data: ${state.rev}\n\n`));
+        },
+        cancel() {
+          sseClients.delete(ctrl);
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+
+    // /api/docs/{kind}/{id}
+    if (path.startsWith("/api/docs/")) {
+      const parts = path.slice("/api/docs/".length).split("/");
+      if (parts.length !== 2) return errResp(400, "invalid_path", "Invalid document path.");
+      const kind = decodeURIComponent(parts[0]);
+      const id = decodeURIComponent(parts[1]);
+      const pathErr = validateDocPath(kind, id);
+      if (pathErr) return errResp(400, "invalid_path", pathErr);
+
+      if (method === "PUT") {
+        let body: any;
+        try {
+          body = await req.json();
+        } catch {
+          return errResp(400, "invalid_json", "Invalid JSON.");
+        }
+        const bodyErr = validateDocBody(kind, body);
+        if (bodyErr) return errResp(400, "invalid_body", bodyErr);
+        state.rev++;
+        state.gone.delete(`${kind}/${id}`);
+        state.docs[kind].set(id, { body: clone(body), rev: state.rev });
+        broadcastRev(state.rev);
+        return json({ rev: state.rev });
+      }
+
+      if (method === "PATCH") {
+        const existing = state.docs[kind].get(id);
+        if (!existing) return errResp(404, "not_found", "Document not found.");
+        let patch: any;
+        try {
+          patch = await req.json();
+        } catch {
+          return errResp(400, "invalid_json", "Invalid JSON.");
+        }
+        if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+          return errResp(400, "invalid_body", "Patch must be a JSON object.");
+        }
+        const merged = deepMerge(existing.body, patch);
+        const bodyErr = validateDocBody(kind, merged);
+        if (bodyErr) return errResp(400, "invalid_body", bodyErr);
+        state.rev++;
+        state.docs[kind].set(id, { body: merged, rev: state.rev });
+        broadcastRev(state.rev);
+        return json({ rev: state.rev });
+      }
+
+      if (method === "DELETE") {
+        if (kind === "guide") return errResp(409, "conflict", "The guide cannot be deleted.");
+        if (state.docs[kind].delete(id)) {
+          state.rev++;
+          state.gone.set(`${kind}/${id}`, state.rev);
+          broadcastRev(state.rev);
+        }
+        return json({ rev: state.rev });
+      }
+      return errResp(405, "method_not_allowed", "Method not allowed.");
+    }
+
+    // POST /api/files
+    if (method === "POST" && path === "/api/files") {
+      const ctype = (req.headers.get("content-type") || "").split(";")[0].trim();
+      if (!/^(image\/|video\/|application\/pdf$)/.test(ctype)) {
+        return errResp(400, "unsupported_type", "Only images, videos, and PDFs are allowed.");
+      }
+      const raw = new Uint8Array(await req.arrayBuffer());
+      if (raw.byteLength > MAX_FILE_BYTES) {
+        return errResp(413, "resource_exhausted", "File is over 20 MB.");
+      }
+      const nameHdr = req.headers.get("x-file-name") || "file";
+      let name = "file";
+      try { name = decodeURIComponent(nameHdr); } catch { name = nameHdr; }
+      const id = "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      state.files.set(id, { id, name, contentType: ctype, bytes: raw, created: new Date().toISOString() });
+      return json({ id, contentType: ctype, sizeBytes: raw.byteLength });
+    }
+
+    // DELETE /api/files/{id}
+    if (method === "DELETE" && path.startsWith("/api/files/")) {
+      const id = decodeURIComponent(path.slice("/api/files/".length));
+      state.files.delete(id);
+      return json({ ok: true });
+    }
+
+    // GET /_blob/{id}
+    if (method === "GET" && path.startsWith("/_blob/")) {
+      const id = decodeURIComponent(path.slice("/_blob/".length));
+      const f = state.files.get(id);
+      if (!f) {
+        // In test mode, also serve a placeholder SVG for seed media ids not uploaded in this session
+        if (enableTest && id.startsWith("m-")) {
+          return new Response(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100"><rect width="160" height="100" fill="#345"/><circle cx="80" cy="50" r="30" fill="#fa7"/></svg>',
+            {
+              status: 200,
+              headers: {
+                "content-type": "image/svg+xml",
+                "x-content-type-options": "nosniff",
+                "content-security-policy": BLOB_CSP,
+              },
+            },
+          );
+        }
+        return errResp(404, "not_found", "File not found.");
+      }
+      const headers: Record<string, string> = {
+        "content-type": f.contentType,
+        "x-content-type-options": "nosniff",
+        "content-security-policy": BLOB_CSP,
+        "accept-ranges": "bytes",
+      };
+      const range = req.headers.get("range");
+      if (range && range.startsWith("bytes=")) {
+        const [aStr, bStr] = range.slice(6).split("-");
+        const start = parseInt(aStr, 10) || 0;
+        const end = bStr ? Math.min(f.bytes.byteLength - 1, parseInt(bStr, 10)) : f.bytes.byteLength - 1;
+        const slice = f.bytes.slice(start, end + 1);
+        headers["content-range"] = `bytes ${start}-${end}/${f.bytes.byteLength}`;
+        return new Response(slice, { status: 206, headers });
+      }
+      return new Response(f.bytes, { status: 200, headers });
+    }
+
+    // PUT /api/ai/key, DELETE /api/ai/key, GET /api/ai/models
+    if (path === "/api/ai/key") {
+      if (method === "PUT") {
+        const body = await req.json().catch(() => null);
+        if (!body || !PROVIDERS[body.provider]) {
+          return errResp(400, "invalid_provider", "Choose Anthropic, OpenAI, or OpenRouter.");
+        }
+        if (!body.key || typeof body.key !== "string" || body.key.trim().length < 4) {
+          return errResp(400, "invalid_key", "Enter a valid API key.");
+        }
+        if (body.key.includes("bad-key")) {
+          return errResp(400, "invalid_key", "That API key was rejected by the provider.");
+        }
+        if (!body.model || typeof body.model !== "string" || !body.model.trim()) {
+          return errResp(400, "invalid_model", "Enter a model name.");
+        }
+        state.ai = {
+          provider: body.provider,
+          model: body.model.trim(),
+          hint: body.key.trim().slice(-4),
+        };
+        return json(state.ai);
+      }
+      if (method === "DELETE") {
+        state.ai = null;
+        return json({ ok: true });
+      }
+    }
+
+    if (method === "GET" && path === "/api/ai/models") {
+      if (!state.ai) return errResp(409, "no_key", "Add an AI key in Guide first.");
+      return json(PROVIDERS[state.ai.provider] || []);
+    }
+
+    // POST /api/ai
+    if (method === "POST" && path === "/api/ai") {
+      if (!state.ai) {
+        return errResp(409, "no_key", "Add an AI key in Guide to use this.");
+      }
+      const rawText = await req.text();
+      if (Buffer.byteLength(rawText) > MAX_AI_PROMPT_BYTES) {
+        return errResp(413, "too_large", "Prompt is too long.");
+      }
+      let body: any;
+      try { body = JSON.parse(rawText); } catch { return errResp(400, "invalid_json", "Invalid JSON."); }
+      const prompt = String(body?.prompt || "");
+      state.aiConfig.prompts.push(prompt);
+
+      if (state.aiConfig.delayMs > 0) {
+        await new Promise<void>((resolveDelay, rejectDelay) => {
+          const t = setTimeout(resolveDelay, state.aiConfig.delayMs);
+          req.signal.addEventListener("abort", () => {
+            clearTimeout(t);
+            rejectDelay(new Error("aborted"));
+          });
+        }).catch(() => {});
+        if (req.signal.aborted) return new Response(null, { status: 499 });
+      }
+      if (state.aiConfig.status !== 200) {
+        return errResp(
+          state.aiConfig.status,
+          state.aiConfig.error || "provider",
+          state.aiConfig.message || "The AI provider returned an error.",
+        );
+      }
+      const text =
+        state.aiConfig.mode === "fixed" ? state.aiConfig.fixedText : autoAiAnswer(prompt);
+      return json({ text });
+    }
+
+    // GET /api/connections, DELETE /api/connections/{id}
+    if (method === "GET" && path === "/api/connections") {
+      return json(state.connections);
+    }
+    if (method === "DELETE" && path.startsWith("/api/connections/")) {
+      const id = decodeURIComponent(path.slice("/api/connections/".length));
+      state.connections = state.connections.filter((c) => c.id !== id);
+      return json({ ok: true });
+    }
+
+    // POST /api/import
+    if (method === "POST" && path === "/api/import") {
+      const raw = await req.text();
+      if (Buffer.byteLength(raw) > MAX_IMPORT_BYTES) {
+        return errResp(413, "resource_exhausted", "Import file is over 16 MB.");
+      }
+      let payload: any;
+      try { payload = JSON.parse(raw); } catch { return errResp(400, "invalid_json", "Invalid JSON."); }
+      if (!payload || !Array.isArray(payload.docs)) {
+        return errResp(400, "invalid_body", "Expected { docs: [...] }.");
+      }
+      // Validate all first (all or nothing)
+      const parsed: Array<{ kind: string; id: string; body: any }> = [];
+      for (const d of payload.docs) {
+        const [kind, id] = String(d?.path || "").split("/");
+        const pErr = validateDocPath(kind, id);
+        if (pErr) return errResp(400, "invalid_path", pErr);
+        const bErr = validateDocBody(kind, d.body);
+        if (bErr) return errResp(400, "invalid_body", bErr);
+        parsed.push({ kind, id, body: clone(d.body) });
+      }
+      let added = 0;
+      let kept = 0;
+      const nextRev = state.rev + 1;
+      for (const { kind, id, body } of parsed) {
+        const existing = state.docs[kind].get(id);
+        if (kind === "guide" && id === "main") {
+          if (!existing || isGuideUntouched(existing.body)) {
+            state.docs.guide.set("main", { body, rev: nextRev });
+            added++;
+          } else {
+            kept++;
+          }
+        } else if (existing) {
+          kept++;
+        } else {
+          state.gone.delete(`${kind}/${id}`);
+          state.docs[kind].set(id, { body, rev: nextRev });
+          added++;
+        }
+      }
+      if (added > 0) {
+        state.rev = nextRev;
+        broadcastRev(state.rev);
+      }
+      return json({ added, kept });
+    }
+
+    // Unknown /api/ path -> 404
+    if (path === "/api" || path.startsWith("/api/")) {
+      return errResp(404, "not_found", "Not found.");
+    }
+
+    // Static files & SPA fallback
+    if (method === "GET" || method === "HEAD") {
+      return serveStatic(path);
+    }
+    return new Response("not found", { status: 404 });
+  },
+});
+
+console.log(
+  `engager dev server listening on http://${server.hostname}:${server.port} (mode=${serveDist ? "dist" : "raw"}, seed=${baseSeed.length} docs${enableTest ? ", test-api=on" : ""})`,
+);

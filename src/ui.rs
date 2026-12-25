@@ -7,7 +7,56 @@ const INDEX: &[u8] = include_bytes!("../web/index.html");
 type Sent = (&'static str, &'static [u8]);
 
 /// Path, content type, what a client that takes brotli gets, and what any other gets.
-static FILES: &[(&str, &str, Sent, Sent)] = &[];
+static FILES: &[(&str, &str, Sent, Sent)] = &[
+    (
+        "/assets/app.8324446138.js",
+        "text/javascript",
+        (
+            "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.8324446138.js.br"),
+        ),
+        (
+            "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.8324446138.js.gz"),
+        ),
+    ),
+    (
+        "/assets/app.e2b5673ce6.css",
+        "text/css",
+        (
+            "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.e2b5673ce6.css.br"),
+        ),
+        (
+            "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.e2b5673ce6.css.gz"),
+        ),
+    ),
+    (
+        "/assets/mona-sans-latin-ext.5658cdeea6.woff2",
+        "font/woff2",
+        (
+            "cache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/mona-sans-latin-ext.5658cdeea6.woff2"),
+        ),
+        (
+            "cache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/mona-sans-latin-ext.5658cdeea6.woff2"),
+        ),
+    ),
+    (
+        "/assets/mona-sans-latin.5ea3740633.woff2",
+        "font/woff2",
+        (
+            "cache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/mona-sans-latin.5ea3740633.woff2"),
+        ),
+        (
+            "cache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/mona-sans-latin.5ea3740633.woff2"),
+        ),
+    ),
+];
 
 /// A file of the built UI, or its index page for any other path outside /assets/.
 pub fn serve(r: &Req) -> Reply {
