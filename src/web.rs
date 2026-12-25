@@ -37,9 +37,13 @@ pub fn sign_in() -> Reply {
     const_json(401, br#"{"error":"sign_in"}"#)
 }
 
-pub fn internal(c: &mut Ctx, e: pg::Error) -> Reply {
+pub fn log_database(e: &pg::Error) {
     // Database errors can contain private values. Log only the SQL state.
     log::event("error", "database request failed", &[("state", F::S(e.sqlstate().unwrap_or("io")))]);
+}
+
+pub fn internal(c: &mut Ctx, e: pg::Error) -> Reply {
+    log_database(&e);
     error(c, 500, "internal", "Engager could not reach its data. Try again.")
 }
 

@@ -196,7 +196,10 @@ pub async fn callback(r: &Req<'_>, c: &mut Ctx) -> Reply {
             c.header("location", &next);
             web::text(302, b"")
         }
-        Err(_) => SignInFailure::Database.reply(c, &next),
+        Err(e) => {
+            web::log_database(&e);
+            SignInFailure::Database.reply(c, &next)
+        }
     }
 }
 
