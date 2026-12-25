@@ -4,6 +4,7 @@
 const KINDS = ['targets', 'lessons', 'posts', 'drafts', 'guide'];
 const PENDING_KEY = 'engager_pending_v1';
 const VIEW_KEY = 'engager_view_v1';
+const FLOWER_KEY = 'engager_flower_v1';
 
 const store = {
   targets: new Map(),
@@ -682,6 +683,19 @@ window.engager = {
       if (v) sessionStorage.removeItem(VIEW_KEY);
       return v || '';
     } catch { return ''; }
+  },
+  saveFlowerRect(r) {
+    try {
+      if (r && r.width) sessionStorage.setItem(FLOWER_KEY, JSON.stringify({ left: r.left, top: r.top, width: r.width }));
+    } catch {}
+  },
+  takeFlowerRect() {
+    try {
+      const raw = sessionStorage.getItem(FLOWER_KEY);
+      if (!raw) return null;
+      sessionStorage.removeItem(FLOWER_KEY);
+      return JSON.parse(raw);
+    } catch { return null; }
   },
   async connections() {
     return await apiFetch('/api/connections');
