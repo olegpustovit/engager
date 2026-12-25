@@ -1,11 +1,95 @@
-//! The running app over HTTP, against a real PostgreSQL. `mote t` sets APP_DATABASE_URL.
+//! The server over HTTP. Each case creates its own database and file directory.
+use mote::json::{self as j, Val};
 use mote_pg::{Param, Pg};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    path::PathBuf,
     process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const PUBLIC: &str = "https://engager.example";
+const REDIRECT: &str = "https://agent.example/callback";
+const RESOURCE: &str = "https://engager.example/mcp";
+const FORM: &str = "content-type: application/x-www-form-urlencoded\r\n";
+
+struct Scratch {
+    name: String,
+    url: String,
+    data: PathBuf,
+}
+
+fn database_url() -> String {
+    std::env::var("APP_DATABASE_URL").expect("run with mote t")
+}
+
+fn admin(sql: String) {
+    mote_pg::test::run(async move |_| {
+        Pg::connect(&database_url()).await?.batch(&sql).await?;
+        Ok(())
+    });
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let millis = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+        let name = format!("engager_test_{}_{millis}", std::process::id());
+        let url = format!("{}/{name}", database_url().rsplit_once('/').unwrap().0);
+        admin(format!("CREATE DATABASE {name}"));
+        let data = PathBuf::from("target").join(&name);
+        Self { name, url, data }
+    }
+
+    fn sql(&self, sql: &str) {
+        let (url, sql) = (self.url.clone(), sql.to_owned());
+        mote_pg::test::run(async move |_| {
+            Pg::connect(&url).await?.batch(&sql).await?;
+            Ok(())
+        });
+    }
+
+    fn account(&self, n: i64) -> String {
+        let token = format!("{n:0>42}A");
+        let hash = mote_pg::sha256(token.as_bytes());
+        let url = self.url.clone();
+        mote_pg::test::run(async move |_| {
+            let mut db = Pg::connect(&url).await?;
+            let subject = n.to_string();
+            db.query("INSERT INTO users (id, subject, name, email, rev) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $2, 'person@example.test', 1)", &[Param::Int8(n), Param::Text(&subject)], |_| {}).await?;
+            db.query("INSERT INTO docs (owner, kind, id, body, rev) VALUES ($1, 'guide', 'main', '{\"x\":15,\"linkedin\":15,\"min\":0,\"max\":50000,\"by\":\"me\"}', 1)", &[Param::Int8(n)], |_| {}).await?;
+            db.query(
+                "INSERT INTO mote_sessions (token_hash, subject, expires_at) VALUES ($1, $2, now() + interval '1 day')",
+                &[Param::Bytea(&hash), Param::Text(&subject)],
+                |_| {},
+            )
+            .await?;
+            Ok(())
+        });
+        format!("cookie: __Host-session={token}\r\n")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            admin(format!("DROP DATABASE {} WITH (FORCE)", self.name));
+        } else {
+            // Avoid panicking again if the database is the cause of the test failure.
+            let url = database_url();
+            let sql = format!("DROP DATABASE {} WITH (FORCE)", self.name);
+            let _ = std::panic::catch_unwind(|| admin_query(url, sql));
+        }
+        let _ = std::fs::remove_dir_all(&self.data);
+    }
+}
+
+fn admin_query(url: String, sql: String) {
+    mote_pg::test::run(async move |_| {
+        Pg::connect(&url).await?.batch(&sql).await?;
+        Ok(())
+    });
+}
 
 struct App {
     child: Child,
@@ -13,31 +97,29 @@ struct App {
 }
 
 impl App {
-    fn start() -> Self {
-        Self::start_on(&database_url(), &[])
+    fn start(db: &Scratch) -> Self {
+        Self::with_issuer(db, "http://127.0.0.1:9")
     }
 
-    fn start_on(database: &str, settings: &[(&str, &str)]) -> Self {
+    fn with_issuer(db: &Scratch, issuer: &str) -> Self {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_engager"))
-            .env("APP_DATABASE_URL", database)
+        let child = Command::new(env!("CARGO_BIN_EXE_engager"))
+            .env("APP_DATABASE_URL", &db.url)
             .env("APP_LISTEN", format!("127.0.0.1:{port}"))
-            .envs(settings.iter().copied())
-            .stderr(Stdio::piped())
+            .env("DATA_DIR", &db.data)
+            .env("APP_PUBLIC_URL", PUBLIC)
+            .env("APP_OIDC_ISSUER", issuer)
+            .env("APP_OIDC_CLIENT_ID", "test-client")
+            .env("APP_OIDC_CLIENT_SECRET", "test-secret")
+            .env("APP_KEK", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+            .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let mut log = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        while !line.contains(r#""msg":"ready""#) {
-            line.clear();
-            assert!(log.read_line(&mut line).unwrap() > 0, "the app did not start");
-            eprint!("{line}");
-        }
-        std::thread::spawn(move || std::io::copy(&mut log, &mut std::io::sink()));
-        Self { child, port }
+        let app = Self { child, port };
+        assert_eq!(app.send("GET", "/healthz", "", "").code, 200);
+        app
     }
 
-    /// The app listens a moment after it says it is ready.
     fn connect(&self) -> TcpStream {
         let until = Instant::now() + Duration::from_secs(1);
         loop {
@@ -48,49 +130,43 @@ impl App {
                 }
                 Err(e) => assert!(Instant::now() < until, "cannot connect: {e}"),
             }
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
-    fn open(&self, method: &str, path: &str, headers: &str, body: &str) -> TcpStream {
-        let mut stream = self.connect();
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{headers}content-length: {}\r\n\r\n{body}",
-            body.len()
+    fn open(&self, method: &str, path: &str, headers: &str, body: &[u8]) -> TcpStream {
+        let mut io = self.connect();
+        write!(io, "{method} {path} HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\n{headers}content-length: {}\r\n\r\n", body.len()).unwrap();
+        io.write_all(body).unwrap();
+        io
+    }
+
+    fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> Answer {
+        Answer::read(self.open(method, path, headers, body.as_bytes()))
+    }
+
+    fn doc(&self, method: &str, path: &str, cookie: &str, body: &str) -> Answer {
+        self.send(method, &format!("/api/docs/{path}"), cookie, body)
+    }
+
+    fn sync(&self, cookie: &str, since: i64) -> Answer {
+        self.send("GET", &format!("/api/sync?since={since}"), cookie, "").ok(200)
+    }
+
+    fn call(&self, token: &str, name: &str, args: &str) -> Answer {
+        self.rpc(token, "tools/call", &format!(r#"{{"name":"{name}","arguments":{args}}}"#))
+    }
+
+    fn rpc(&self, token: &str, method: &str, params: &str) -> Answer {
+        let headers = format!(
+            "authorization: Bearer {token}\r\nmcp-protocol-version: 2025-11-25\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\n"
         );
-        stream.write_all(request.as_bytes()).unwrap();
-        stream
-    }
-
-    /// An open page's stream of changes.
-    fn tab(&self) -> TcpStream {
-        self.open("GET", "/api/events", "", "")
-    }
-
-    /// Does what a page does: reads the list again at each event, until it shows `title`. Gives up
-    /// after a second without an event, which means the tab was not told.
-    fn follow(&self, tab: &mut TcpStream, title: &str) {
-        loop {
-            read_until(tab, CHANGED);
-            if self.send("GET", "/api/items?limit=1", "", "").1.contains(title) {
-                return;
-            }
-        }
-    }
-
-    /// The status line and headers of a GET, whatever the body holds.
-    fn head(&self, path: &str, headers: &str) -> String {
-        let mut reply = Vec::new();
-        self.open("GET", path, headers, "").read_to_end(&mut reply).unwrap();
-        let end = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-        String::from_utf8(reply[..end].to_vec()).unwrap()
-    }
-
-    fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
-        let mut reply = String::new();
-        self.open(method, path, headers, body).read_to_string(&mut reply).unwrap();
-        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
-        (head[9..12].parse().unwrap(), body.to_owned())
+        self.send(
+            "POST",
+            "/mcp",
+            &headers,
+            &format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{params}}}"#),
+        )
     }
 }
 
@@ -101,263 +177,366 @@ impl Drop for App {
     }
 }
 
-const CHANGED: &str = "data: changed";
-
-fn database_url() -> String {
-    std::env::var("APP_DATABASE_URL").expect("run the tests with `mote t`, or set APP_DATABASE_URL")
+struct Answer {
+    code: u16,
+    head: String,
+    body: String,
 }
 
-/// A database for one test, so that the connections to it are the app's alone.
-struct Scratch {
-    name: String,
-    url: String,
-}
-
-impl Scratch {
-    fn new() -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let name = format!("scratch_{}_{}", std::process::id(), nanos % 1_000_000_000);
-        let url = format!("{}/{name}", database_url().rsplit_once('/').unwrap().0);
-        admin(format!("CREATE DATABASE {name}"));
-        Self { name, url }
+impl Answer {
+    fn read(mut io: TcpStream) -> Self {
+        let mut reply = String::new();
+        io.read_to_string(&mut reply).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        Self { code: head[9..12].parse().unwrap(), head: head.into(), body: body.into() }
     }
 
-    /// Waits until the number of connections to it satisfies `wanted`, for a second at most.
-    fn wait_for_connections(&self, wanted: impl Fn(i64) -> bool + Send + 'static) {
-        let name = self.name.clone();
-        mote_pg::test::run(async move |schema| {
-            let mut db = schema.connect().await?;
-            let until = Instant::now() + Duration::from_secs(1);
-            loop {
-                let found = connections(&mut db, &name).await?;
-                if wanted(found) {
-                    return Ok(());
-                }
-                assert!(Instant::now() < until, "{found} connections");
-                mote::rt::sleep(Duration::from_millis(10)).await;
-            }
-        });
+    fn ok(self, code: u16) -> Self {
+        assert_eq!(self.code, code, "response body: {}", self.body);
+        self
+    }
+
+    fn header(&self, name: &str) -> &str {
+        self.head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find_map(|(key, val)| key.eq_ignore_ascii_case(name).then_some(val.trim()))
+            .unwrap()
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        admin(format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name));
-    }
+fn field<'a>(input: &'a str, name: &str) -> Val<'a> {
+    let mut field = None;
+    j::object(input.as_bytes(), |k, v| {
+        if k == name {
+            field = Some(v);
+        }
+        true
+    })
+    .unwrap();
+    field.unwrap_or_else(|| panic!("missing property {name}"))
 }
 
-fn admin(sql: String) {
-    mote_pg::test::run(async move |_| {
-        Pg::connect(&database_url()).await?.batch(&sql).await?;
-        Ok(())
-    });
+fn number(input: &str, name: &str) -> i64 {
+    let Val::Num(n) = field(input, name) else { panic!("expected number {name}") };
+    n.parse().unwrap()
 }
 
-async fn connections(db: &mut Pg, database: &str) -> Result<i64, mote_pg::Error> {
-    let mut found = 0;
-    let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'";
-    db.query(sql, &[Param::Text(database)], |mut row| found = row.int8().ok().flatten().unwrap_or(-1)).await?;
-    Ok(found)
+fn string(input: &str, name: &str) -> String {
+    let Val::Str(s) = field(input, name) else { panic!("expected string {name}") };
+    s.into_owned()
 }
 
-fn read_until(stream: &mut TcpStream, text: &str) {
-    let mut seen = String::new();
-    let mut chunk = [0; 512];
-    while !seen.contains(text) {
-        let n = stream.read(&mut chunk).unwrap();
-        assert!(n > 0, "closed before {text:?}: {seen}");
-        seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
-    }
+fn nested<'a>(input: &'a str, name: &str) -> &'a str {
+    let Val::Raw(s) = field(input, name) else { panic!("expected nested JSON at {name}") };
+    s
 }
 
-/// Titles are unique, and the database outlives a test run.
-fn unique(label: &str) -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    format!("{label} {} {nanos}", std::process::id())
-}
-
-fn item(title: &str) -> String {
-    format!(r#"{{"title":"{title}"}}"#)
-}
-
-/// The id at the start of an item's JSON.
-fn id_of(made: &str) -> u64 {
-    made.split_once(r#"{"id":"#).and_then(|m| m.1.split_once(',')).unwrap().0.parse().unwrap()
-}
-
-#[test]
-fn creates_reads_updates_and_deletes_an_item() {
-    let app = App::start();
-    assert_eq!(app.send("GET", "/healthz", "", ""), (200, "ok".into()));
-
-    // The first event: the database is being listened to.
-    let mut events = app.tab();
-    read_until(&mut events, CHANGED);
-
-    let title = unique(r#"say \"hi\""#);
-    let (status, made) = app.send("POST", "/api/items", "", &item(&title));
-    assert_eq!(status, 201, "{made}");
-    read_until(&mut events, CHANGED);
-    let path = format!("/api/items/{}", id_of(&made));
-
-    assert_eq!(app.send("GET", &path, "", ""), (200, made.clone()));
-    let (status, all) = app.send("GET", "/api/items", "", "");
-    assert!(status == 200 && all.contains(&made), "{all}");
-
-    let renamed = unique("bye");
-    let (status, changed) = app.send("PUT", &path, "", &format!(r#"{{"title":"{renamed}","done":true}}"#));
-    assert!(status == 200 && changed.contains(&format!(r#""title":"{renamed}","done":true"#)), "{changed}");
-    read_until(&mut events, CHANGED);
-
-    assert_eq!(app.send("DELETE", &path, "", "").0, 200);
-    assert_eq!(app.send("GET", &path, "", "").0, 404);
-    assert_eq!(app.send("DELETE", &path, "", "").0, 404);
-}
-
-#[test]
-fn refuses_a_taken_title_and_pages_the_list() {
-    let app = App::start();
-    let (first, second) = (unique("first"), unique("second"));
-    let older = id_of(&app.send("POST", "/api/items", "", &item(&first)).1);
-    let newer = id_of(&app.send("POST", "/api/items", "", &item(&second)).1);
-    let taken = (409, r#"{"error":"title_taken"}"#.to_owned());
-    assert_eq!(app.send("POST", "/api/items", "", &item(&first)), taken);
-    assert_eq!(app.send("PUT", &format!("/api/items/{newer}"), "", &item(&first)), taken);
-
-    let (status, page) = app.send("GET", &format!("/api/items?limit=1&cursor={}", newer + 1), "", "");
-    assert!(status == 200 && page.contains(&second) && page.ends_with(&format!(r#"],"next":{newer}}}"#)), "{page}");
-    let (_, rest) = app.send("GET", &format!("/api/items?limit=100&cursor={newer}"), "", "");
-    assert!(rest.contains(&first) && !rest.contains(&second), "{rest}");
-    assert_eq!(app.send("GET", "/api/items?limit=0", "", "").0, 400);
-
-    for id in [older, newer] {
-        assert_eq!(app.send("DELETE", &format!("/api/items/{id}"), "", "").0, 200);
-    }
-}
-
-/// `serial_`: runs alone, so the change heard is the one made here.
-#[test]
-fn serial_a_change_made_in_one_copy_reaches_the_pages_of_another() {
-    let (first, second) = (App::start(), App::start());
-    let mut events = first.tab();
-    read_until(&mut events, CHANGED);
-
-    let (status, made) = second.send("POST", "/api/items", "", &item(&unique("from the other copy")));
-    assert_eq!(status, 201, "{made}");
-    read_until(&mut events, CHANGED);
-    let id = id_of(&made);
-    assert_eq!(first.send("GET", &format!("/api/items/{id}"), "", ""), (200, made.clone()));
-
-    assert_eq!(second.send("DELETE", &format!("/api/items/{id}"), "", "").0, 200);
-    read_until(&mut events, CHANGED);
-}
-
-#[test]
-fn refuses_what_it_should_and_serves_the_ui() {
-    let app = App::start();
-    assert_eq!(app.send("POST", "/api/items", "", "not json").0, 400);
-    assert_eq!(app.send("POST", "/api/items", "origin: https://elsewhere.example\r\n", r#"{"title":"x"}"#).0, 403);
-    assert_eq!(app.send("GET", "/api/items/nope", "", "").0, 404);
-    assert_eq!(app.send("GET", "/api/nope", "", "").0, 404);
-    // A deep link or reload gets the page; a chunk that a deploy removed does not.
-    let (status, page) = app.send("GET", "/items/7", "", "");
-    assert!(status == 200 && page.starts_with("<!doctype html>"), "{page}");
-    assert_eq!(app.send("GET", "/assets/gone-00000000.js", "", "").0, 404);
-    // Every client gets the scripts, in an encoding it can read. (No scripts before `mote ui`.)
-    if let Some(script) = page.split("src=\"").nth(1).and_then(|s| s.split('"').next()) {
-        for (accepts, encoding) in
-            [("accept-encoding: br, gzip\r\n", "br"), ("accept-encoding: gzip\r\n", "gzip"), ("", "gzip")]
-        {
-            let head = app.head(script, accepts);
-            assert!(
-                head.starts_with("HTTP/1.1 200") && head.contains(&format!("content-encoding: {encoding}\r\n")),
-                "{head}"
-            );
-            assert!(head.contains("vary: accept-encoding") && head.contains("immutable"), "{head}");
+fn event(io: &mut BufReader<TcpStream>, expected: i64) {
+    let until = Instant::now() + Duration::from_secs(1);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(Instant::now() < until && io.read_line(&mut line).unwrap() > 0);
+        if let Some(rev) = line.strip_prefix("data: ") {
+            assert_eq!(rev.trim().parse::<i64>().unwrap(), expected);
+            break;
         }
     }
+    // Consume the event delimiter and the HTTP chunk delimiter before checking for another event.
+    for _ in 0..2 {
+        line.clear();
+        io.read_line(&mut line).unwrap();
+    }
 }
 
 #[test]
-fn serial_an_idle_app_holds_no_connection_once_its_last_tab_is_closed() {
-    let database = Scratch::new();
-    let app = App::start_on(&database.url, &[("APP_DB_IDLE_SECS", "0.05")]);
-    let mut tab = app.tab();
-    read_until(&mut tab, CHANGED);
-    assert_eq!(app.send("GET", "/api/items", "", "").0, 200);
-    database.wait_for_connections(|found| found > 0);
-    drop(tab);
-    database.wait_for_connections(|found| found == 0);
-    // And it comes back.
-    let mut tab = app.tab();
-    let title = unique("after the quiet");
-    assert_eq!(app.send("POST", "/api/items", "", &item(&title)).0, 201);
-    app.follow(&mut tab, &title);
+fn sync_two_copies_and_isolated_events() {
+    let db = Scratch::new();
+    let a = App::start(&db);
+    let b = App::start(&db);
+    let alice = db.account(1);
+    let bob = db.account(2);
+    assert_eq!(a.send("GET", "/api/sync", "", "").ok(401).body, r#"{"error":"sign_in"}"#);
+    let mut tab = BufReader::new(a.open("GET", "/api/events", &alice, b""));
+    event(&mut tab, 1);
+    b.doc("PUT", "drafts/other", &bob, r#"{"plat":"x","status":"draft","text":"private"}"#).ok(200);
+    tab.get_ref().set_read_timeout(Some(Duration::from_millis(80))).unwrap();
+    let mut line = String::new();
+    assert!(matches!(
+        tab.read_line(&mut line).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    tab.get_ref().set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    assert_eq!(a.sync(&alice, 1).body, r#"{"rev":1,"docs":[],"gone":[]}"#);
+    assert_eq!(a.doc("PATCH", "drafts/other", &alice, r#"{"text":"intrusion"}"#).code, 404);
+    a.doc("DELETE", "drafts/other", &alice, "").ok(200);
+    event(&mut tab, 2);
+    assert!(b.sync(&bob, 0).body.contains("private"));
+    let first = b
+        .doc(
+            "PUT",
+            "drafts/mine",
+            &alice,
+            r#"{"plat":"x","status":"draft","nested":{"keep":true,"array":[1]},"by":"from the page"}"#,
+        )
+        .ok(200);
+    let rev = number(&first.body, "rev");
+    event(&mut tab, rev);
+    assert!(!b.sync(&bob, 0).body.contains("mine"));
+    std::thread::scope(|s| {
+        s.spawn(|| a.doc("PATCH", "drafts/mine", &alice, r#"{"nested":{"left":1,"array":[2]}}"#).ok(200));
+        b.doc("PATCH", "drafts/mine", &alice, r#"{"nested":{"right":2,"nil":null}}"#).ok(200);
+    });
+    let delta = a.sync(&alice, rev).body;
+    assert_eq!(number(&delta, "rev"), rev + 2);
+    assert_eq!(delta.matches(r#"["drafts","mine",{"#).count(), 1);
+    assert!(!delta.contains("guide") && !delta.contains("private"));
+    for present in
+        [r#""left": 1"#, r#""right": 2"#, r#""keep": true"#, r#""array": [2]"#, r#""nil": null"#, "from the page"]
+    {
+        assert!(delta.contains(present), "{delta}");
+    }
+    assert_eq!(a.sync(&alice, rev + 2).body, format!(r#"{{"rev":{},"docs":[],"gone":[]}}"#, rev + 2));
+    a.doc("DELETE", "drafts/mine", &alice, "").ok(200);
+    assert!(b.sync(&alice, rev + 2).body.contains(r#""gone":[["drafts","mine"]]"#));
+    b.doc("PUT", "drafts/mine", &alice, r#"{"plat":"x","status":"draft","text":"recreated"}"#).ok(200);
+    let recreated = a.sync(&alice, rev + 2).body;
+    assert!(recreated.contains("recreated") && recreated.ends_with(r#""gone":[]}"#));
+    assert_eq!(a.doc("DELETE", "guide/main", &alice, "").code, 409);
 }
 
 #[test]
-fn serial_kept_connections_outlive_the_tabs() {
-    let database = Scratch::new();
-    let app = App::start_on(&database.url, &[("APP_DB_IDLE_SECS", "keep")]);
-    let mut tab = app.tab();
-    read_until(&mut tab, CHANGED);
-    assert_eq!(app.send("GET", "/api/items", "", "").0, 200);
-    drop(tab);
-    // Far longer than the other test waits for them to go.
-    std::thread::sleep(Duration::from_millis(200));
-    database.wait_for_connections(|found| found >= 2);
+fn imports_atomically_and_survives_restart() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let bad = r#"{"docs":[{"path":"lessons/partial","body":{"kind":"write"}},{"path":"drafts/bad","body":{"status":"draft"}}]}"#;
+    app.send("POST", "/api/import", &alice, bad).ok(400);
+    assert!(!app.sync(&alice, 0).body.contains("partial"));
+    let good = r#"{"docs":[{"path":"guide/main","body":{"own":"Imported","by":"me"}},{"path":"posts/new","body":{"plat":"x","kind":"post","url":"https://x.com/1","date":"2026-09-10"}}]}"#;
+    assert_eq!(app.send("POST", "/api/import", &alice, good).ok(200).body, r#"{"added":2,"kept":0}"#);
+    assert_eq!(app.send("POST", "/api/import", &alice, good).ok(200).body, r#"{"added":0,"kept":2}"#);
+    let saved = app.sync(&alice, 0).body;
+    assert!(saved.contains("Imported"));
+    drop(app);
+    let app = App::start(&db);
+    assert_eq!(app.sync(&alice, 0).body, saved);
+    db.sql("UPDATE mote_sessions SET expires_at = now() - interval '1 second'");
+    for path in ["/api/me", "/api/sync", "/api/events", "/api/connections"] {
+        assert_eq!(app.send("GET", path, &alice, "").ok(401).body, r#"{"error":"sign_in"}"#);
+    }
 }
 
-/// Two copies of the app, tabs that come and go while items are written: every tab that stays ends
-/// with the newest list, and every new one reaches what was written while it was opening.
-fn tabs_come_and_go(idle: &str) {
-    let database = Scratch::new();
-    let settings = [("APP_DB_IDLE_SECS", idle)];
-    let apps = [App::start_on(&database.url, &settings), App::start_on(&database.url, &settings)];
-    let last = unique("the last one");
+#[test]
+fn uploads_and_ranges_are_private_and_limited() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let bob = db.account(2);
+    let upload = |owner: &str, ty: &str, name: &str, content: &str| {
+        app.send("POST", "/api/files", &format!("{owner}content-type: {ty}\r\nx-file-name: {name}\r\n"), content)
+    };
+    upload(&alice, "text/html", "index.html", "hostile").ok(415);
+    upload(&alice, "image/svg+xml", "%gg", "hostile").ok(400);
+    let image = upload(&alice, "image/svg+xml", "..%2Fbad%0d%0a.svg", "<svg></svg>").ok(200);
+    let id = string(&image.body, "id");
+    assert_eq!(number(&image.body, "sizeBytes"), 11);
+    let url = format!("/_blob/{id}");
+    app.send("GET", &url, &bob, "").ok(404);
+    app.send("DELETE", &format!("/api/files/{id}"), &bob, "").ok(200);
+    let range = app.send("GET", &url, &format!("{alice}range: bytes=0-4\r\n"), "").ok(206);
+    assert_eq!(range.header("content-security-policy"), "sandbox; default-src 'none'");
+    assert_eq!(range.header("x-content-type-options"), "nosniff");
+    assert_eq!(range.header("content-type"), "image/svg+xml");
+    assert_eq!(range.body, "<svg>");
+    let attach = upload(&alice, "image/widget+xml", "..%2Fname%22%0d%0a%5cfile.xml", "<h1>hi</h1>").ok(200);
+    let attach_id = string(&attach.body, "id");
+    let attach = app.send("GET", &format!("/_blob/{attach_id}"), &alice, "").ok(200);
+    assert!(attach.header("content-disposition").starts_with("attachment;"));
+    assert!(!attach.header("content-disposition").contains(".."));
+    let mut oversize = app.connect();
+    write!(oversize, "POST /api/files HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\n{alice}content-type: image/png\r\nx-file-name: a.png\r\nexpect: 100-continue\r\ncontent-length: 20971521\r\n\r\n").unwrap();
+    Answer::read(oversize).ok(413);
+    db.sql("INSERT INTO files (id, owner, name, ctype, bytes) SELECT 'quota-' || s, 2, 'fill', 'image/png', 20971520 FROM generate_series(1,51) s");
+    upload(&bob, "image/png", "over.png", &"x".repeat(5 << 20)).ok(413);
+    drop(app);
+    let app = App::start(&db);
+    assert_eq!(app.send("GET", &url, &alice, "").ok(200).body, "<svg></svg>");
+    app.send("DELETE", &format!("/api/files/{id}"), &alice, "").ok(200);
+    app.send("GET", &url, &alice, "").ok(404);
+}
+
+fn b64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for bytes in data.chunks(3) {
+        let n = bytes.iter().enumerate().fold(0, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..=bytes.len() {
+            out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+fn connect_agent(app: &App, cookie: &str, name: &str) -> (String, String, String) {
+    let registration = format!(
+        r#"{{"client_name":"{name}","redirect_uris":["{REDIRECT}"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}}"#
+    );
+    let registered = app.send("POST", "/register", "content-type: application/json\r\n", &registration).ok(201);
+    let client = string(&registered.body, "client_id");
+    let verifier = "z".repeat(43);
+    let challenge = b64(&mote::hash::sha256(verifier.as_bytes()));
+    let query = format!(
+        "/authorize?client_id={client}&redirect_uri={REDIRECT}&resource={RESOURCE}&scope=engager&response_type=code&code_challenge={challenge}&code_challenge_method=S256"
+    );
+    assert!(app.send("GET", &query, "", "").ok(303).header("location").starts_with("/auth/login?return_to="));
+    let consent = app.send("GET", &query, cookie, "").ok(200);
+    let nonce = consent.body.split_once("name=consent value=\"").unwrap().1.split('"').next().unwrap();
+    let headers = format!("{cookie}{FORM}origin: {PUBLIC}\r\n");
+    let allowed =
+        app.send("POST", "/authorize", &headers, &format!("client_id={client}&consent={nonce}&decision=allow")).ok(303);
+    let code = allowed.header("location").split_once("code=").unwrap().1.split('&').next().unwrap();
+    let tokens = app.send("POST", "/token", FORM, &format!("client_id={client}&resource={RESOURCE}&grant_type=authorization_code&code={code}&code_verifier={verifier}&redirect_uri={REDIRECT}")).ok(200);
+    (client, string(&tokens.body, "access_token"), string(&tokens.body, "refresh_token"))
+}
+
+fn tool_data(answer: &Answer) -> &str {
+    let result = nested(&answer.body, "result");
+    if matches!(field(result, "isError"), Val::Bool(true)) {
+        panic!("tool failed: {result}");
+    }
+    nested(result, "structuredContent")
+}
+
+#[test]
+fn oauth_connections_and_mcp_tools_are_owner_scoped() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let bob = db.account(2);
+    let (client, token, refresh) = connect_agent(&app, &alice, "Editor");
+    let (_, bob_token, _) = connect_agent(&app, &bob, "Other");
+    let connections = app.send("GET", "/api/connections", &alice, "").ok(200);
+    assert!(connections.body.contains("Editor") && !connections.body.contains("Other"));
+    app.send("DELETE", &format!("/api/connections/{client}"), &bob, "").ok(200);
+    let tools = app.rpc(&token, "tools/list", "{}").ok(200);
+    let mut count = 0;
+    j::array(nested(nested(&tools.body, "result"), "tools").as_bytes(), |_| {
+        count += 1;
+        true
+    })
+    .unwrap();
+    assert_eq!(count, 13);
+    let skills = app.rpc(&token, "skills/list", "{}").ok(200);
+    assert!(
+        skills.body.contains("skill://find-engagement/SKILL.md")
+            && skills.body.contains("skill://write-posts/SKILL.md")
+    );
+    let body = app.rpc(&token, "resources/read", r#"{"uri":"skill://write-posts/SKILL.md"}"#).ok(200).body;
+    assert!(body.contains("# Write posts"));
+    let saved =
+        app.call(&token, "save_draft", r#"{"text":"A careful first draft for later.","platform":"linkedin"}"#).ok(200);
+    let draft = nested(tool_data(&saved), "draft");
+    assert_eq!(string(draft, "written_by"), "Editor");
+    let (id, seen) = (string(draft, "id"), string(draft, "updated"));
+    assert!(!app.call(&bob_token, "list_drafts", "{}").ok(200).body.contains("careful"));
+    let edit =
+        |text| app.call(&token, "save_draft", &format!(r#"{{"id":"{id}","seen":"{seen}","text":"{text}"}}"#)).ok(200);
     std::thread::scope(|scope| {
-        let mut stayed = Vec::new();
-        for round in 0..12 {
-            let (here, there) = (&apps[round % 2], &apps[(round + 1) % 2]);
-            // Gone before the database was even asked.
-            drop(here.tab());
-            let mut tab = here.tab();
-            if round % 3 == 0 {
-                read_until(&mut tab, CHANGED);
-            }
-            let title = unique(&format!("round {round}"));
-            // The page reads as events arrive, while the write is made: a list read too early must be
-            // followed by another event.
-            let page = scope.spawn({
-                let title = title.clone();
-                move || {
-                    here.follow(&mut tab, &title);
-                    tab
-                }
-            });
-            assert_eq!(there.send("POST", "/api/items", "", &item(&title)).0, 201);
-            let mut tab = page.join().unwrap();
-            // Some stay, all on one copy: the other keeps closing and opening its listener.
-            if round % 4 == 3 {
-                let last = &last;
-                stayed.push(scope.spawn(move || here.follow(&mut tab, last)));
-            }
-        }
-        // Once the stayers have read for the earlier events, only an event can tell them of this.
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(apps[0].send("POST", "/api/items", "", &item(&last)).0, 201);
-        for tab in stayed {
-            tab.join().unwrap();
-        }
+        let a = scope.spawn(|| edit("The future arrives in small steps."));
+        let b = edit("A separate revision from this client.");
+        let a = a.join().unwrap();
+        assert_ne!(a.body.contains("changed since you read it"), b.body.contains("changed since you read it"));
     });
+    let refreshed = app
+        .send(
+            "POST",
+            "/token",
+            FORM,
+            &format!("client_id={client}&resource={RESOURCE}&grant_type=refresh_token&refresh_token={refresh}"),
+        )
+        .ok(200);
+    let new_token = string(&refreshed.body, "access_token");
+    assert_ne!(new_token, token);
+    app.send("DELETE", &format!("/api/connections/{client}"), &alice, "").ok(200);
+    app.call(&new_token, "list_drafts", "{}").ok(401);
+    app.call(&bob_token, "list_drafts", "{}").ok(200);
 }
 
 #[test]
-fn serial_tabs_end_with_the_newest_state_when_quiet_connections_close() {
-    tabs_come_and_go("0.005");
-}
-
-#[test]
-fn serial_tabs_end_with_the_newest_state_when_connections_are_kept() {
-    tabs_come_and_go("keep");
+fn mcp_guide_targets_posts_and_reconciliation() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let call = |name: &str, args: &str| app.call(&token, name, args).ok(200);
+    let guide = call("get_guide", r#"{"skill":"find-engagement"}"#);
+    assert!(string(tool_data(&guide), "guide").starts_with("# Current rules"));
+    assert!(nested(&guide.body, "result").contains("\"text\":\"# Current rules"));
+    assert!(call("get_guide", "{}").body.contains("skill is required."));
+    assert!(
+        call("get_guide", r#"{"skill":"find-engagement","wrong":true}"#)
+            .body
+            .contains("Unknown field wrong. Use: skill.")
+    );
+    assert!(
+        call("get_guide", r#"{"skill":"unknown"}"#)
+            .body
+            .contains("skill must be one of: find-engagement, write-posts.")
+    );
+    let updated = call("update_guide", r#"{"part":"min","value":"1,000","why":"Similar teams"}"#);
+    assert_eq!(number(tool_data(&updated), "was"), 0);
+    let targets = r#"{"targets":[{"url":"https://x.com/a/status/123","name":"Author","text":"An interesting post","reply":"A first reply"},{"url":"https://www.linkedin.com/posts/b","name":"Writer","text":"An interesting article","reply":"A second reply"}]}"#;
+    let added = call("add_targets", targets);
+    assert_eq!(nested(tool_data(&added), "already_saved"), "[]");
+    assert_eq!(nested(tool_data(&call("add_targets", targets)), "added"), "[]");
+    let first = call("list_targets", r#"{"status":"todo","platform":"x","limit":1}"#);
+    let mut id = String::new();
+    j::array(nested(tool_data(&first), "targets").as_bytes(), |v| {
+        let Val::Raw(row) = v else { panic!("expected a target") };
+        id = string(row, "id");
+        true
+    })
+    .unwrap();
+    let changed = call("update_target", &format!(r#"{{"id":"{id}","reply":"A better suggestion"}}"#));
+    assert_eq!(string(tool_data(&changed), "updated"), id);
+    app.doc(
+        "PATCH",
+        &format!("targets/{id}"),
+        &alice,
+        r#"{"reply":"The user's words","fb":{"note":"Fewer compliments"}}"#,
+    )
+    .ok(200);
+    let feedback = call("list_targets", r#"{"status":"feedback"}"#);
+    assert!(tool_data(&feedback).contains("Fewer compliments"));
+    let changed = call("update_target", &format!(r#"{{"id":"{id}","reply":"Overwrite this"}}"#));
+    assert!(changed.body.contains("The user edited the reply"));
+    let lesson = call(
+        "save_lessons",
+        &format!(
+            r#"{{"add":[{{"kind":"write","text":"Start with what the reader will learn","why":"Fewer compliments"}}],"learned":["{id}"]}}"#
+        ),
+    );
+    assert_eq!(number(tool_data(&lesson), "learned"), 1);
+    let feedback = call("list_targets", r#"{"status":"feedback"}"#);
+    assert_eq!(nested(tool_data(&feedback), "targets"), "[]");
+    let draft =
+        call("save_draft", r#"{"text":"One small improvement a day keeps the work manageable.","platform":"x"}"#);
+    let draft_id = string(nested(tool_data(&draft), "draft"), "id");
+    let posted = call("mark_posted", &format!(r#"{{"id":"{draft_id}","date":"2026-10-10"}}"#));
+    assert!(string(tool_data(&posted), "post").starts_with("d-"));
+    let found = call(
+        "reconcile_drafts",
+        r#"{"published":[{"url":"https://x.com/a/status/234","text":"One small improvement a day keeps the work manageable."}]}"#,
+    );
+    assert!(nested(tool_data(&found), "moved").contains("x-234"));
+    let stats = r#"{"stats":[{"url":"https://x.com/a/status/234","date":"2026-10-11","views":42},{"url":"https://x.com/a/status/234","date":"2026-10-11","views":43},{"url":"https://x.com/a/status/345","date":"2026-10-11","views":12}]}"#;
+    assert!(nested(tool_data(&call("add_stats", stats)), "saved").contains("x-345"));
+    let posts = call("list_posts", r#"{"platform":"x","kind":"post","needs":"text"}"#);
+    assert!(tool_data(&posts).contains("x-345") && !tool_data(&posts).contains("x-234"));
+    let state = app.sync(&alice, 0).body;
+    assert!(state.contains(r#""views": 43"#) && !state.contains(r#""views": 42"#));
+    assert_eq!(state.matches(r#""d": "2026-10-11""#).count(), 2);
+    assert_eq!(string(tool_data(&call("delete_draft", &format!(r#"{{"id":"{draft_id}"}}"#))), "deleted"), draft_id);
 }
