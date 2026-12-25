@@ -68,6 +68,16 @@ function clone(v) {
   return v == null ? v : JSON.parse(JSON.stringify(v));
 }
 
+function sameVal(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => sameVal(x, b[i]));
+  const ka = Object.keys(a).filter((k) => a[k] !== undefined);
+  const kb = Object.keys(b).filter((k) => b[k] !== undefined);
+  return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && sameVal(a[k], b[k]));
+}
+
 function deepMerge(a, b) {
   const out = a && typeof a === 'object' && !Array.isArray(a) ? { ...a } : {};
   for (const k in b) {
@@ -335,6 +345,7 @@ async function runSync(forceSince = null) {
         const path = kind + '/' + id;
         if ((inFlight.get(path) || 0) > 0) continue;
         if ((touchedEpoch.get(path) || 0) > startEpoch && (localRev.get(path) || 0) >= sRev) continue;
+        if (sameVal(store[kind].get(id), body)) continue;
         store[kind].set(id, body);
         changed.add(kind);
       }

@@ -88,8 +88,27 @@ function isGuideUntouched(g: any): boolean {
   );
 }
 
+// Reorder object keys the exact way PostgreSQL jsonb does: UTF-8 byte length, then bytewise.
+function jsonbKeyCmp(a: string, b: string): number {
+  const ba = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ba.length !== bb.length) return ba.length - bb.length;
+  return Buffer.compare(ba, bb);
+}
+
+function jsonbNorm<T>(v: T): T {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => jsonbNorm(x)) as unknown as T;
+  const out: Record<string, any> = {};
+  for (const k of Object.keys(v as Record<string, any>).sort(jsonbKeyCmp)) {
+    const val = (v as Record<string, any>)[k];
+    if (val !== undefined) out[k] = jsonbNorm(val);
+  }
+  return out as T;
+}
+
 function clone<T>(v: T): T {
-  return JSON.parse(JSON.stringify(v));
+  return jsonbNorm(JSON.parse(JSON.stringify(v)));
 }
 
 function deepMerge(a: any, b: any): any {
@@ -137,6 +156,7 @@ interface State {
   validToken: string;
   strictAuth: boolean;
   syncCalls: number;
+  writeDelayMs: number;
   aiConfig: {
     delayMs: number;
     status: number;
@@ -179,6 +199,7 @@ function resetState(opts: {
   ops?: Array<{ path: string; body: any }>;
   signedIn?: boolean;
   strictAuth?: boolean;
+  writeDelayMs?: number;
   ai?: { provider: string; model: string; hint: string } | null;
   connections?: ConnEntry[];
 } = {}) {
@@ -202,6 +223,7 @@ function resetState(opts: {
     validToken: "dev-session-1",
     strictAuth: opts.strictAuth ?? args.has("--strict-auth"),
     syncCalls: 0,
+    writeDelayMs: opts.writeDelayMs ?? 0,
     aiConfig: {
       delayMs: 80,
       status: 200,
@@ -214,7 +236,7 @@ function resetState(opts: {
     failQueue: [],
   };
 
-  state.docs.guide.set("main", { body: defaultGuide(), rev: 1 });
+  state.docs.guide.set("main", { body: jsonbNorm(defaultGuide()), rev: 1 });
 
   const initial = [...(opts.useSeed === false ? [] : baseSeed), ...(opts.ops || [])];
   for (const item of initial) {
@@ -446,6 +468,11 @@ const server = Bun.serve({
         Object.assign(state.aiConfig, body);
         return json({ ok: true });
       }
+      if (method === "POST" && path === "/__test/delay") {
+        const body = await req.json();
+        state.writeDelayMs = Math.max(0, Number(body.writeDelayMs) || 0);
+        return json({ ok: true, writeDelayMs: state.writeDelayMs });
+      }
       if (method === "POST" && path === "/__test/fail") {
         const body = await req.json();
         if (Array.isArray(body)) state.failQueue.push(...body);
@@ -604,6 +631,7 @@ const server = Bun.serve({
         }
         const bodyErr = validateDocBody(kind, body);
         if (bodyErr) return errResp(400, "invalid_body", bodyErr);
+        if (state.writeDelayMs > 0) await new Promise((r) => setTimeout(r, state.writeDelayMs));
         state.rev++;
         state.gone.delete(`${kind}/${id}`);
         state.docs[kind].set(id, { body: clone(body), rev: state.rev });
@@ -623,9 +651,10 @@ const server = Bun.serve({
         if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
           return errResp(400, "invalid_body", "Patch must be a JSON object.");
         }
-        const merged = deepMerge(existing.body, patch);
+        const merged = jsonbNorm(deepMerge(existing.body, patch));
         const bodyErr = validateDocBody(kind, merged);
         if (bodyErr) return errResp(400, "invalid_body", bodyErr);
+        if (state.writeDelayMs > 0) await new Promise((r) => setTimeout(r, state.writeDelayMs));
         state.rev++;
         state.docs[kind].set(id, { body: merged, rev: state.rev });
         broadcastRev(state.rev);
@@ -634,6 +663,7 @@ const server = Bun.serve({
 
       if (method === "DELETE") {
         if (kind === "guide") return errResp(409, "conflict", "The guide cannot be deleted.");
+        if (state.writeDelayMs > 0) await new Promise((r) => setTimeout(r, state.writeDelayMs));
         if (state.docs[kind].delete(id)) {
           state.rev++;
           state.gone.set(`${kind}/${id}`, state.rev);
