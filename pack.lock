@@ -1,0 +1,26 @@
+lockfile_version = 3
+
+[meta]
+name = 'engager'
+version = '0.0.1'
+
+[[packages]]
+module = 'github.com/olegpustovit/mote/skills/build-lean-rust-stack'
+direct = true
+kind = 'skill'
+url = 'https://github.com/olegpustovit/mote/tree/dev/skills/build-lean-rust-stack'
+owner = 'olegpustovit'
+repo = 'mote'
+path = 'skills/build-lean-rust-stack'
+commit = 'abf3f7c3c2ab9034f803298abb7d55c4747fb9af'
+cache_key = '84fa69635c9b9d12a90c564b0f0a640acbfa01dc581110fe52a8a4131ae60b45'
+content_hash = 'sha256-tree-v2:3bc5d33e8b1cdae07879fb4d50a6d9f042241cf0e7f6708a99e381d68e86deaf'
+
+[[mcp_servers]]
+name = 'Aquifer'
+source = 'manifest'
+launcher = 'remote'
+status = 'unpinnable'
+definition = 'sha256:235462ac8f288e94f63a7ff8eed2ca325b31dc3bf4d970d2ff7741f64dc97f8b'
+host = 'backup.microapps.space'
+reason = 'remote server: the host decides what runs'

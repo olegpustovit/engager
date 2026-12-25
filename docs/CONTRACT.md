@@ -1,0 +1,75 @@
+# Engager: contract between server, page and agents
+
+Engager is the prototype in `prototype/app` (page) and `prototype/mcp/engager.mjs` (agent tools), made real. **Parity is the goal: same screens, texts, motion, keys, rules and error sentences.** When this file is silent, the prototype decides. Nothing extra.
+
+Server: Rust on mote (`mote docs`), one binary, PostgreSQL. Page: the prototype's own HTML, CSS and JavaScript, not React, because a rewrite could only lose parity.
+
+## Data
+
+One user owns everything they see. Every query is limited to the owner.
+
+```sql
+users(id bigint identity pk, subject text unique, email text, name text, rev bigint not null default 0, created timestamptz)
+docs(owner bigint references users on delete cascade, kind text, id text, body jsonb, rev bigint, primary key(owner, kind, id))
+gone(owner, kind, id, rev, primary key(owner, kind, id))   -- deleted documents, so open pages hear of it
+files(id text pk, owner, name, ctype, bytes bigint, created) -- content in DATA_DIR/files/<id>
+ai_keys(owner pk, provider, model, sealed bytea, hint text)  -- hint: last 4 characters
+```
+
+- `kind` is one of `targets lessons posts drafts guide`; the only guide id is `main`. Ids match `[A-Za-z0-9._-]{1,80}`.
+- `body` is exactly the prototype's document (see `prototype/seed` and the field lists in `data.js`, `drafts.js`, `engager.mjs`).
+- Named CHECK constraints hold what must be true: body is an object of at most 256 KB; targets `plat` x|linkedin, `status` todo|done|skipped, `day` YYYY-MM-DD; drafts `plat`, `status` draft|posted; posts `plat`, `kind` post|reply; lessons `kind` find|write; `url` and `replyUrl` empty, null or http(s).
+- Every write runs in one transaction: `UPDATE users SET rev = rev + 1 ... RETURNING rev` first (this also puts a user's writes in order), then the document with that rev, then `notify`. A delete removes the row and writes `gone`; creating the same id again removes the `gone` row.
+- A new user gets a guide: x 15, linkedin 15, min 0, max 50000, all texts empty, by "me", updated today.
+
+## HTTP for the page (session cookie; same-origin check on everything)
+
+401 is always `{"error":"sign_in"}`. Errors are `{"error":"code","message":"a sentence for the user"}`.
+
+| Request | Answer |
+|---|---|
+| `GET /api/me` | `{"name","email","ai":null or {"provider","model","hint"}}` |
+| `GET /api/sync?since=N` | `{"rev":R,"docs":[["targets","id",{body}],...],"gone":[["drafts","id"],...]}`. Read `users.rev` first, then rows with rev > N. since=0: everything (targets: the newest 1000 by day; posts: the newest 1000 by date), gone empty |
+| `PUT /api/docs/{kind}/{id}` | body replaces; 200 `{"rev":N}` |
+| `PATCH /api/docs/{kind}/{id}` | deep merge: objects merge, everything else replaces, null is stored as null; in one SQL statement; 404 if the document is not there |
+| `DELETE /api/docs/{kind}/{id}` | 200, also when it is already gone; the guide cannot be deleted (409) |
+| `GET /api/events` | event stream; `data: <rev>` whenever this user's rev changed, and once at the start |
+| `POST /api/files` | raw body, `content-type`, `x-file-name` (percent-encoded). image/*, video/*, application/pdf; 20 MB a file, 1 GB a user. 200 `{"id","contentType","sizeBytes"}` |
+| `GET /_blob/{id}` | owner only, ranges, `nosniff`, `content-security-policy: sandbox; default-src 'none'`, download for anything but raster images, SVG, video and pdf. SVG is served inline as an image under that policy |
+| `DELETE /api/files/{id}` | 200 |
+| `PUT /api/ai/key` | `{"provider":"anthropic|openai|openrouter","key","model"}`; checks the key with the provider's model list first; stored sealed; the key is never returned or logged |
+| `DELETE /api/ai/key`, `GET /api/ai/models` | models: ids from the provider, newest first, at most 200 |
+| `POST /api/ai` | `{"prompt"}` up to 100 KB; sends it to the user's provider and model, at most 8,000 output tokens, 90 s; 200 `{"text"}`. 409 `no_key`, 429 `rate_limited`, 502 `provider`. Hanging up stops the provider call. 20 a minute a user |
+| `GET /api/connections`, `DELETE /api/connections/{id}` | agents allowed over OAuth: `[{"id","name","created","lastUsed"}]` |
+| `POST /api/import` | `{"docs":[{"path":"targets/x","body":{}}]}` up to 16 MB, all or nothing, existing documents are kept, the guide replaces an untouched one; `{"added":N,"kept":N}` |
+| `/auth/login` (`?next=` local path only), `/auth/callback`, `POST /auth/logout` | Microapps ID, OpenID Connect |
+| `/healthz` | `ok`, no database |
+
+Page answers carry `content-security-policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `referrer-policy: same-origin`, `x-content-type-options: nosniff`.
+
+## Agents: `/mcp`
+
+Streamable HTTP, OAuth 2.1 (this app is its own authorization server: dynamic registration, authorization code with PKCE S256, refresh rotation, revocation; the person signs in with Microapps ID and allows the client on one plain page). Scope `engager`. The token's subject is the user id.
+
+Tools, descriptions, schemas, checks and error sentences: exactly `prototype/mcp/engager.mjs` (get_guide, update_guide, save_lessons, add_targets, list_drafts, save_draft, mark_posted, reconcile_drafts, delete_draft), plus four the prototype left to the real app:
+
+- `list_targets` (read): `status` todo|done|skipped|feedback, `day`, `platform`, `limit` 1-50 (20), `before` (id cursor). Short fields.
+- `update_target`: `id`, `reply` and/or `why`. Refuses when the user edited the reply (`reply` not null and different from `draft`) or the target is not todo.
+- `list_posts` (read): `platform`, `kind`, `needs` ("numbers": no snapshot in 7 days; "text": empty text), `limit`, `before`.
+- `add_stats`: up to 100 of `{url or id, date, views, eng, likes, replies, reposts, saves, text?, posted?, kind?}`. One snapshot per post and date; sending it again replaces that one. Creates an unknown post from its url.
+
+Skills: `skill://find-engagement/SKILL.md` and `skill://write-posts/SKILL.md`, through the Skills extension and ordinary resources, text as in the prototype. `agent` in documents is the OAuth client's name.
+Every read-check-write tool runs in one transaction that locks the user row first, so `seen` in save_draft cannot race.
+
+## Page
+
+The prototype's files with one adapter, `claude.js`, that provides `window.claude.use(name)` on this API: `db` (doc, collection, onSnapshot, set, update, delete), `assets`, `sample` (`json` sends the prompt to /api/ai and parses the JSON in the answer; null without a key), `downloads`. Differences allowed, and no others:
+
+1. Not signed in: the flower in the centre and one button, "Sign in with Microapps ID".
+2. The font is served from here (Mona Sans variable, latin and latin-ext subsets).
+3. The Guide ends with a quiet section, "Connections", in the Guide's own style: the MCP address with Copy and the `claude mcp add` line; the agents that are connected, each with Remove; the AI key (provider, key, model; Remove); import of a prototype export; signed-in email and Sign out.
+4. The "last changed" and saving errors speak about Engager, not Artifacts.
+
+## Settings
+
+`PORT`, `DATA_DIR` (from Aquifer), `APP_DATABASE_URL`, `APP_PUBLIC_URL`, `APP_OIDC_ISSUER`, `APP_OIDC_CLIENT_ID`, `APP_OIDC_CLIENT_SECRET`, `APP_KEK` (base64, 32 bytes).

@@ -1,0 +1,28 @@
+[package]
+name = "engager"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# `mote check` builds with this to count allocations.
+count = ["mote/count"]
+
+[dependencies]
+mote = { path = "/home/snowbear/.local/share/agentpack/projects/mote/crates/mote" }
+mote-pg = { path = "/home/snowbear/.local/share/agentpack/projects/mote/crates/mote-pg", features = ["listen"] }
+
+[dev-dependencies]
+# `mote_pg::test` gives each test a schema of its own.
+mote-pg = { path = "/home/snowbear/.local/share/agentpack/projects/mote/crates/mote-pg", features = ["test"] }
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = "fat"
+strip = "symbols"

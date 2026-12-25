@@ -1,0 +1,363 @@
+//! The running app over HTTP, against a real PostgreSQL. `mote t` sets APP_DATABASE_URL.
+use mote_pg::{Param, Pg};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+struct App {
+    child: Child,
+    port: u16,
+}
+
+impl App {
+    fn start() -> Self {
+        Self::start_on(&database_url(), &[])
+    }
+
+    fn start_on(database: &str, settings: &[(&str, &str)]) -> Self {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_engager"))
+            .env("APP_DATABASE_URL", database)
+            .env("APP_LISTEN", format!("127.0.0.1:{port}"))
+            .envs(settings.iter().copied())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut log = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        while !line.contains(r#""msg":"ready""#) {
+            line.clear();
+            assert!(log.read_line(&mut line).unwrap() > 0, "the app did not start");
+            eprint!("{line}");
+        }
+        std::thread::spawn(move || std::io::copy(&mut log, &mut std::io::sink()));
+        Self { child, port }
+    }
+
+    /// The app listens a moment after it says it is ready.
+    fn connect(&self) -> TcpStream {
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            match TcpStream::connect(("127.0.0.1", self.port)) {
+                Ok(stream) => {
+                    stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                    return stream;
+                }
+                Err(e) => assert!(Instant::now() < until, "cannot connect: {e}"),
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    fn open(&self, method: &str, path: &str, headers: &str, body: &str) -> TcpStream {
+        let mut stream = self.connect();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{headers}content-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        stream
+    }
+
+    /// An open page's stream of changes.
+    fn tab(&self) -> TcpStream {
+        self.open("GET", "/api/events", "", "")
+    }
+
+    /// Does what a page does: reads the list again at each event, until it shows `title`. Gives up
+    /// after a second without an event, which means the tab was not told.
+    fn follow(&self, tab: &mut TcpStream, title: &str) {
+        loop {
+            read_until(tab, CHANGED);
+            if self.send("GET", "/api/items?limit=1", "", "").1.contains(title) {
+                return;
+            }
+        }
+    }
+
+    /// The status line and headers of a GET, whatever the body holds.
+    fn head(&self, path: &str, headers: &str) -> String {
+        let mut reply = Vec::new();
+        self.open("GET", path, headers, "").read_to_end(&mut reply).unwrap();
+        let end = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        String::from_utf8(reply[..end].to_vec()).unwrap()
+    }
+
+    fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        let mut reply = String::new();
+        self.open(method, path, headers, body).read_to_string(&mut reply).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        (head[9..12].parse().unwrap(), body.to_owned())
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const CHANGED: &str = "data: changed";
+
+fn database_url() -> String {
+    std::env::var("APP_DATABASE_URL").expect("run the tests with `mote t`, or set APP_DATABASE_URL")
+}
+
+/// A database for one test, so that the connections to it are the app's alone.
+struct Scratch {
+    name: String,
+    url: String,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!("scratch_{}_{}", std::process::id(), nanos % 1_000_000_000);
+        let url = format!("{}/{name}", database_url().rsplit_once('/').unwrap().0);
+        admin(format!("CREATE DATABASE {name}"));
+        Self { name, url }
+    }
+
+    /// Waits until the number of connections to it satisfies `wanted`, for a second at most.
+    fn wait_for_connections(&self, wanted: impl Fn(i64) -> bool + Send + 'static) {
+        let name = self.name.clone();
+        mote_pg::test::run(async move |schema| {
+            let mut db = schema.connect().await?;
+            let until = Instant::now() + Duration::from_secs(1);
+            loop {
+                let found = connections(&mut db, &name).await?;
+                if wanted(found) {
+                    return Ok(());
+                }
+                assert!(Instant::now() < until, "{found} connections");
+                mote::rt::sleep(Duration::from_millis(10)).await;
+            }
+        });
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        admin(format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name));
+    }
+}
+
+fn admin(sql: String) {
+    mote_pg::test::run(async move |_| {
+        Pg::connect(&database_url()).await?.batch(&sql).await?;
+        Ok(())
+    });
+}
+
+async fn connections(db: &mut Pg, database: &str) -> Result<i64, mote_pg::Error> {
+    let mut found = 0;
+    let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'";
+    db.query(sql, &[Param::Text(database)], |mut row| found = row.int8().ok().flatten().unwrap_or(-1)).await?;
+    Ok(found)
+}
+
+fn read_until(stream: &mut TcpStream, text: &str) {
+    let mut seen = String::new();
+    let mut chunk = [0; 512];
+    while !seen.contains(text) {
+        let n = stream.read(&mut chunk).unwrap();
+        assert!(n > 0, "closed before {text:?}: {seen}");
+        seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
+    }
+}
+
+/// Titles are unique, and the database outlives a test run.
+fn unique(label: &str) -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    format!("{label} {} {nanos}", std::process::id())
+}
+
+fn item(title: &str) -> String {
+    format!(r#"{{"title":"{title}"}}"#)
+}
+
+/// The id at the start of an item's JSON.
+fn id_of(made: &str) -> u64 {
+    made.split_once(r#"{"id":"#).and_then(|m| m.1.split_once(',')).unwrap().0.parse().unwrap()
+}
+
+#[test]
+fn creates_reads_updates_and_deletes_an_item() {
+    let app = App::start();
+    assert_eq!(app.send("GET", "/healthz", "", ""), (200, "ok".into()));
+
+    // The first event: the database is being listened to.
+    let mut events = app.tab();
+    read_until(&mut events, CHANGED);
+
+    let title = unique(r#"say \"hi\""#);
+    let (status, made) = app.send("POST", "/api/items", "", &item(&title));
+    assert_eq!(status, 201, "{made}");
+    read_until(&mut events, CHANGED);
+    let path = format!("/api/items/{}", id_of(&made));
+
+    assert_eq!(app.send("GET", &path, "", ""), (200, made.clone()));
+    let (status, all) = app.send("GET", "/api/items", "", "");
+    assert!(status == 200 && all.contains(&made), "{all}");
+
+    let renamed = unique("bye");
+    let (status, changed) = app.send("PUT", &path, "", &format!(r#"{{"title":"{renamed}","done":true}}"#));
+    assert!(status == 200 && changed.contains(&format!(r#""title":"{renamed}","done":true"#)), "{changed}");
+    read_until(&mut events, CHANGED);
+
+    assert_eq!(app.send("DELETE", &path, "", "").0, 200);
+    assert_eq!(app.send("GET", &path, "", "").0, 404);
+    assert_eq!(app.send("DELETE", &path, "", "").0, 404);
+}
+
+#[test]
+fn refuses_a_taken_title_and_pages_the_list() {
+    let app = App::start();
+    let (first, second) = (unique("first"), unique("second"));
+    let older = id_of(&app.send("POST", "/api/items", "", &item(&first)).1);
+    let newer = id_of(&app.send("POST", "/api/items", "", &item(&second)).1);
+    let taken = (409, r#"{"error":"title_taken"}"#.to_owned());
+    assert_eq!(app.send("POST", "/api/items", "", &item(&first)), taken);
+    assert_eq!(app.send("PUT", &format!("/api/items/{newer}"), "", &item(&first)), taken);
+
+    let (status, page) = app.send("GET", &format!("/api/items?limit=1&cursor={}", newer + 1), "", "");
+    assert!(status == 200 && page.contains(&second) && page.ends_with(&format!(r#"],"next":{newer}}}"#)), "{page}");
+    let (_, rest) = app.send("GET", &format!("/api/items?limit=100&cursor={newer}"), "", "");
+    assert!(rest.contains(&first) && !rest.contains(&second), "{rest}");
+    assert_eq!(app.send("GET", "/api/items?limit=0", "", "").0, 400);
+
+    for id in [older, newer] {
+        assert_eq!(app.send("DELETE", &format!("/api/items/{id}"), "", "").0, 200);
+    }
+}
+
+/// `serial_`: runs alone, so the change heard is the one made here.
+#[test]
+fn serial_a_change_made_in_one_copy_reaches_the_pages_of_another() {
+    let (first, second) = (App::start(), App::start());
+    let mut events = first.tab();
+    read_until(&mut events, CHANGED);
+
+    let (status, made) = second.send("POST", "/api/items", "", &item(&unique("from the other copy")));
+    assert_eq!(status, 201, "{made}");
+    read_until(&mut events, CHANGED);
+    let id = id_of(&made);
+    assert_eq!(first.send("GET", &format!("/api/items/{id}"), "", ""), (200, made.clone()));
+
+    assert_eq!(second.send("DELETE", &format!("/api/items/{id}"), "", "").0, 200);
+    read_until(&mut events, CHANGED);
+}
+
+#[test]
+fn refuses_what_it_should_and_serves_the_ui() {
+    let app = App::start();
+    assert_eq!(app.send("POST", "/api/items", "", "not json").0, 400);
+    assert_eq!(app.send("POST", "/api/items", "origin: https://elsewhere.example\r\n", r#"{"title":"x"}"#).0, 403);
+    assert_eq!(app.send("GET", "/api/items/nope", "", "").0, 404);
+    assert_eq!(app.send("GET", "/api/nope", "", "").0, 404);
+    // A deep link or reload gets the page; a chunk that a deploy removed does not.
+    let (status, page) = app.send("GET", "/items/7", "", "");
+    assert!(status == 200 && page.starts_with("<!doctype html>"), "{page}");
+    assert_eq!(app.send("GET", "/assets/gone-00000000.js", "", "").0, 404);
+    // Every client gets the scripts, in an encoding it can read. (No scripts before `mote ui`.)
+    if let Some(script) = page.split("src=\"").nth(1).and_then(|s| s.split('"').next()) {
+        for (accepts, encoding) in
+            [("accept-encoding: br, gzip\r\n", "br"), ("accept-encoding: gzip\r\n", "gzip"), ("", "gzip")]
+        {
+            let head = app.head(script, accepts);
+            assert!(
+                head.starts_with("HTTP/1.1 200") && head.contains(&format!("content-encoding: {encoding}\r\n")),
+                "{head}"
+            );
+            assert!(head.contains("vary: accept-encoding") && head.contains("immutable"), "{head}");
+        }
+    }
+}
+
+#[test]
+fn serial_an_idle_app_holds_no_connection_once_its_last_tab_is_closed() {
+    let database = Scratch::new();
+    let app = App::start_on(&database.url, &[("APP_DB_IDLE_SECS", "0.05")]);
+    let mut tab = app.tab();
+    read_until(&mut tab, CHANGED);
+    assert_eq!(app.send("GET", "/api/items", "", "").0, 200);
+    database.wait_for_connections(|found| found > 0);
+    drop(tab);
+    database.wait_for_connections(|found| found == 0);
+    // And it comes back.
+    let mut tab = app.tab();
+    let title = unique("after the quiet");
+    assert_eq!(app.send("POST", "/api/items", "", &item(&title)).0, 201);
+    app.follow(&mut tab, &title);
+}
+
+#[test]
+fn serial_kept_connections_outlive_the_tabs() {
+    let database = Scratch::new();
+    let app = App::start_on(&database.url, &[("APP_DB_IDLE_SECS", "keep")]);
+    let mut tab = app.tab();
+    read_until(&mut tab, CHANGED);
+    assert_eq!(app.send("GET", "/api/items", "", "").0, 200);
+    drop(tab);
+    // Far longer than the other test waits for them to go.
+    std::thread::sleep(Duration::from_millis(200));
+    database.wait_for_connections(|found| found >= 2);
+}
+
+/// Two copies of the app, tabs that come and go while items are written: every tab that stays ends
+/// with the newest list, and every new one reaches what was written while it was opening.
+fn tabs_come_and_go(idle: &str) {
+    let database = Scratch::new();
+    let settings = [("APP_DB_IDLE_SECS", idle)];
+    let apps = [App::start_on(&database.url, &settings), App::start_on(&database.url, &settings)];
+    let last = unique("the last one");
+    std::thread::scope(|scope| {
+        let mut stayed = Vec::new();
+        for round in 0..12 {
+            let (here, there) = (&apps[round % 2], &apps[(round + 1) % 2]);
+            // Gone before the database was even asked.
+            drop(here.tab());
+            let mut tab = here.tab();
+            if round % 3 == 0 {
+                read_until(&mut tab, CHANGED);
+            }
+            let title = unique(&format!("round {round}"));
+            // The page reads as events arrive, while the write is made: a list read too early must be
+            // followed by another event.
+            let page = scope.spawn({
+                let title = title.clone();
+                move || {
+                    here.follow(&mut tab, &title);
+                    tab
+                }
+            });
+            assert_eq!(there.send("POST", "/api/items", "", &item(&title)).0, 201);
+            let mut tab = page.join().unwrap();
+            // Some stay, all on one copy: the other keeps closing and opening its listener.
+            if round % 4 == 3 {
+                let last = &last;
+                stayed.push(scope.spawn(move || here.follow(&mut tab, last)));
+            }
+        }
+        // Once the stayers have read for the earlier events, only an event can tell them of this.
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(apps[0].send("POST", "/api/items", "", &item(&last)).0, 201);
+        for tab in stayed {
+            tab.join().unwrap();
+        }
+    });
+}
+
+#[test]
+fn serial_tabs_end_with_the_newest_state_when_quiet_connections_close() {
+    tabs_come_and_go("0.005");
+}
+
+#[test]
+fn serial_tabs_end_with_the_newest_state_when_connections_are_kept() {
+    tabs_come_and_go("keep");
+}

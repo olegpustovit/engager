@@ -1,0 +1,13 @@
+# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.
+
+name = "engager"
+version = "0.0.1"
+
+[dependencies]
+"github.com/olegpustovit/mote/skills/build-lean-rust-stack" = "dev"
+
+[mcp]
+
+[mcp.servers]
+Aquifer = { type = "http", url = "https://backup.microapps.space/mcp" }
+# "github.com/owner/repo/path" = {}
