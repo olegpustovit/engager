@@ -197,12 +197,120 @@ impl Answer {
     }
 
     fn header(&self, name: &str) -> &str {
+        self.headers(name).next().unwrap()
+    }
+
+    fn headers<'a, 'n>(&'a self, name: &'n str) -> impl Iterator<Item = &'a str> + use<'a, 'n> {
         self.head
             .lines()
             .filter_map(|line| line.split_once(':'))
-            .find_map(|(key, val)| key.eq_ignore_ascii_case(name).then_some(val.trim()))
-            .unwrap()
+            .filter_map(move |(key, val)| key.eq_ignore_ascii_case(name).then_some(val.trim()))
     }
+}
+
+fn sign_in_failure(answer: Answer, status: u16, title: &str, message: &str, retry: &str) -> Answer {
+    let answer = answer.ok(status);
+    assert_eq!(answer.header("content-type"), "text/html; charset=utf-8");
+    assert_eq!(answer.header("cache-control"), "no-store");
+    let policy = answer.header("content-security-policy");
+    assert!(policy.contains("script-src 'self'") && policy.contains("frame-ancestors 'none'"));
+    assert_eq!(answer.header("referrer-policy"), "same-origin");
+    assert_eq!(answer.header("x-content-type-options"), "nosniff");
+    let cookies: Vec<_> = answer.headers("set-cookie").collect();
+    for (name, cookie) in [
+        "__Host-oidc",
+        "__Host-engager-next",
+        "__Host-engager-next-2",
+        "__Host-engager-next-3",
+        "__Host-engager-next-4",
+    ]
+    .into_iter()
+    .zip(&cookies)
+    {
+        assert_eq!(*cookie, format!("{name}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"));
+    }
+    assert_eq!(cookies.len(), 5);
+    assert!(answer.body.contains(&format!("<h1>{title}</h1><p>{message}</p>")));
+    assert!(answer.body.contains(&format!("<a href=\"{retry}\">Try again</a>")));
+    assert!(!answer.body.contains("<script"));
+    answer
+}
+
+#[test]
+fn sign_in_failures_are_safe_html() {
+    const GENERIC: &str = "Sign-in didn’t finish";
+    const LOGIN: &str = "/auth/login";
+    const NEXT: &str = "/auth/login?next=/guide%3Ftab%3Dconnections%26return%3D%252F%23settings";
+    const BROWSER: &str = "accept: text/html\r\nsec-fetch-mode: navigate\r\nsec-fetch-site: cross-site\r\n";
+    let db = Scratch::new();
+    let provider = TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", provider.local_addr().unwrap());
+    let app = App::with_issuer(&db, &issuer);
+    let discovery = format!(
+        r#"{{"issuer":"{issuer}","authorization_endpoint":"{issuer}/authorize","token_endpoint":"{issuer}/token"}}"#
+    );
+    let serve = std::thread::spawn(move || {
+        let (io, _) = provider.accept().unwrap();
+        io.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut io = BufReader::new(io);
+        let mut line = String::new();
+        io.read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /.well-known/openid-configuration "));
+        while !line.is_empty() && line != "\r\n" {
+            line.clear();
+            io.read_line(&mut line).unwrap();
+        }
+        write!(io.get_mut(), "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{discovery}", discovery.len()).unwrap();
+    });
+    let begin = app.send("GET", NEXT, BROWSER, "").ok(302);
+    serve.join().unwrap();
+    let state = begin.header("location").split_once("&state=").unwrap().1.split('&').next().unwrap();
+    let cookies: Vec<_> = begin
+        .headers("set-cookie")
+        .filter(|c| !c.contains("Max-Age=0"))
+        .map(|c| c.split_once(';').unwrap().0)
+        .collect();
+    let flow = format!("{BROWSER}cookie: {}\r\n", cookies.join("; "));
+    let denied =
+        format!("/auth/callback?error=access_denied&error_description=%3Cimg%20src%3Dexample%3E&state={state}");
+    let page = sign_in_failure(
+        app.send("GET", &denied, &flow, ""),
+        403,
+        "You don’t have access yet",
+        "Microapps ID didn’t let this account into Engager. Ask an admin to allow it, then try again.",
+        NEXT,
+    );
+    assert!(!page.body.contains("<img") && !page.body.contains("%3Cimg") && !page.body.contains(state));
+    sign_in_failure(app.send("GET", &denied, BROWSER, ""), 400, GENERIC, "Try again.", LOGIN);
+    for query in [
+        "error=access_denied&state=%3Csvg%3Einjected-state%3C%2Fsvg%3E".into(),
+        format!("error=access_denied&state={state}&iss=https%3A%2F%2Fwrong.example"),
+        format!("error=access_denied_extra&state={state}"),
+        format!("error=%3Cscript%3Einjected-error%3C%2Fscript%3E&state={state}"),
+    ] {
+        let page = sign_in_failure(
+            app.send("GET", &format!("/auth/callback?{query}"), &flow, ""),
+            400,
+            GENERIC,
+            "Try again.",
+            NEXT,
+        );
+        assert!(!page.body.contains("injected-") && !page.body.contains("wrong.example") && !page.body.contains(state));
+    }
+    let unavailable = "The Microapps ID service is unavailable. Try again.";
+    // The discovery reply has been cached, and the stub stopped before the token request.
+    sign_in_failure(
+        app.send("GET", &format!("/auth/callback?code=fake-code&state={state}"), &flow, ""),
+        502,
+        GENERIC,
+        unavailable,
+        NEXT,
+    );
+    let disconnected = App::start(&db);
+    sign_in_failure(disconnected.send("GET", NEXT, BROWSER, ""), 502, GENERIC, unavailable, NEXT);
+    let me = app.send("GET", "/api/me", "accept: text/html\r\n", "").ok(401);
+    assert!(me.header("content-type").starts_with("application/json"));
+    assert_eq!(me.body, r#"{"error":"sign_in"}"#);
 }
 
 fn field<'a>(input: &'a str, name: &str) -> Val<'a> {

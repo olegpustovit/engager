@@ -56,13 +56,13 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 
-.oauth-consent {
+:is(.oauth-consent, .sign-in-failure) {
     width: min(100%, 34rem);
     min-width: 0;
     overflow-wrap: anywhere;
 }
 
-.oauth-consent h1 {
+:is(.oauth-consent, .sign-in-failure) h1 {
     margin: 0 0 24px;
     font-size: clamp(36px, 5vw, 52px);
     font-weight: 560;
@@ -72,7 +72,7 @@ body {
     text-wrap: balance;
 }
 
-.oauth-consent p {
+:is(.oauth-consent, .sign-in-failure) p {
     margin: 8px 0;
     color: var(--mut);
 }
@@ -91,7 +91,7 @@ body {
     margin-top: 30px;
 }
 
-.oauth-consent button {
+:is(.oauth-consent button, .sign-in-failure a) {
     min-height: 56px;
     padding: 8px 28px;
     border: 0;
@@ -104,19 +104,29 @@ body {
     transition: transform .2s;
 }
 
-.oauth-consent button[value="allow"] {
+:is(.oauth-consent button[value="allow"], .sign-in-failure a) {
     background: var(--ink);
     color: var(--sky);
 }
 
-.oauth-consent button:hover { transform: scale(1.03); }
-.oauth-consent button:active { transform: scale(.97); }
-.oauth-consent button:focus-visible { outline: 2px solid var(--lit); outline-offset: 3px; }
+:is(.oauth-consent button, .sign-in-failure a):hover { transform: scale(1.03); }
+:is(.oauth-consent button, .sign-in-failure a):active { transform: scale(.97); }
+:is(.oauth-consent button, .sign-in-failure a):focus-visible { outline: 2px solid var(--lit); outline-offset: 3px; }
+
+.sign-in-failure { text-align: center; }
+.sign-in-failure p { max-width: 38ch; margin-inline: auto; }
+.sign-in-failure a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 20px;
+    text-decoration: none;
+}
 
 @media (max-width: 460px) {
     .oauth-consent form { flex-direction: column; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .oauth-consent button { transition: none; transform: none; }
+    :is(.oauth-consent button, .sign-in-failure a) { transition: none; transform: none; }
 }

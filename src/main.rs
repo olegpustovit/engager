@@ -35,12 +35,18 @@ fn app() -> &'static App {
     APP.get().expect("installed before serving")
 }
 
+const CONSENT_CSS: &str = include_str!("consent.css");
 const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 fn page_headers(c: &mut Ctx) {
     c.header("content-security-policy", PAGE_POLICY);
     c.header("referrer-policy", "same-origin");
     c.header("x-content-type-options", "nosniff");
+}
+
+fn auth_headers(c: &mut Ctx) {
+    page_headers(c);
+    c.header("cache-control", "no-store");
 }
 
 fn take(r: &Req<'_>) -> Take {
@@ -81,17 +87,19 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
     let auth = r.path.starts_with("/auth/");
     if page_api || auth {
         // The OAuth client and the identity provider reach these endpoints through top-level redirects.
-        let navigation = r.method == "GET"
-            && matches!(r.path, "/auth/login" | "/auth/callback")
-            && r.header("sec-fetch-mode").is_none_or(|mode| mode == "navigate");
+        let sign_in = r.method == "GET" && matches!(r.path, "/auth/login" | "/auth/callback");
+        let navigation = sign_in && r.header("sec-fetch-mode").is_none_or(|mode| mode == "navigate");
         let foreign = r.header("origin").is_some_and(|o| o != app.public)
             || r.header("sec-fetch-site").is_some_and(|s| !matches!(s, "same-origin" | "none"));
         if !navigation && (foreign || !mote_auth::same_origin(r, app.public)) {
+            if sign_in {
+                auth_headers(c);
+                return account::SignInFailure::Origin.reply(c, "/");
+            }
             return web::error(c, 403, "origin", "Open Engager to make this request.");
         }
         if auth {
-            page_headers(c);
-            c.header("cache-control", "no-store");
+            auth_headers(c);
             return match (r.method, r.path) {
                 ("GET", "/auth/login") => account::login(r, c).await,
                 ("GET", "/auth/callback") => account::callback(r, c).await,
@@ -177,7 +185,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         scope: "engager".into(),
         app_name: "Engager".into(),
         login_path: "/auth/login".into(),
-        consent_css: include_str!("consent.css").into(),
+        consent_css: CONSENT_CSS.into(),
     })?;
     let mcp = agent::server(settings.public);
     APP.set(App { public: settings.public, signin, files, kek, oauth, mcp }).ok().expect("install once");
