@@ -173,7 +173,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         scope: "engager".into(),
         app_name: "Engager".into(),
         login_path: "/auth/login".into(),
-        consent_css: "".into(),
+        consent_css: include_str!("consent.css").into(),
     })?;
     let mcp = agent::server(settings.public);
     APP.set(App { public: settings.public, signin, files, kek, oauth, mcp }).ok().expect("install once");

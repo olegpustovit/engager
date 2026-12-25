@@ -394,6 +394,7 @@ fn connect_agent(app: &App, cookie: &str, name: &str) -> (String, String, String
     let consent = app.send("GET", &query, cookie, "").ok(200);
     assert!(consent.body.contains("name=viewport") && consent.body.contains("class=oauth-consent"));
     assert!(consent.header("content-security-policy").contains("font-src 'self'"));
+    assert!(consent.body.contains("Mona Sans") && consent.body.contains("prefers-color-scheme: dark"));
     let nonce = consent.body.split_once("name=consent value=\"").unwrap().1.split('"').next().unwrap();
     let headers = format!("{cookie}{FORM}origin: {PUBLIC}\r\n");
     let allowed =
@@ -565,4 +566,9 @@ fn mcp_guide_targets_posts_and_reconciliation() {
     assert!(state.contains(r#""views": 43"#) && !state.contains(r#""views": 42"#));
     assert_eq!(state.matches(r#""d": "2026-10-11""#).count(), 2);
     assert_eq!(string(tool_data(&call("delete_draft", &format!(r#"{{"id":"{draft_id}"}}"#))), "deleted"), draft_id);
+}
+
+#[test]
+fn oauth_migration_matches_the_pinned_engine() {
+    assert_eq!(include_str!("../migrations/0005_oauth.sql"), mote_auth::oauth::SCHEMA);
 }

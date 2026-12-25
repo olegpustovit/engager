@@ -1,0 +1,122 @@
+/* The font URLs use the embedded Mona Sans assets from the page build. */
+@font-face {
+    font-family: "Mona Sans";
+    font-style: normal;
+    font-weight: 200 900;
+    font-stretch: 75% 125%;
+    font-display: swap;
+    src: url("/assets/mona-sans-latin-ext.5658cdeea6.woff2") format("woff2");
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+    font-family: "Mona Sans";
+    font-style: normal;
+    font-weight: 200 900;
+    font-stretch: 75% 125%;
+    font-display: swap;
+    src: url("/assets/mona-sans-latin.5ea3740633.woff2") format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+    color-scheme: light;
+    --sky: #dfe2fd;
+    --sky2: #cdd3fb;
+    --ink: #15133a;
+    --mut: #565479;
+    --press: rgba(255, 255, 255, .62);
+    --lit: #d93a1e;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        color-scheme: dark;
+        --sky: #050508;
+        --sky2: #0c0d18;
+        --ink: #f4f1f8;
+        --mut: #a09fb6;
+        --press: rgba(255, 255, 255, .085);
+        --lit: #ff8266;
+    }
+}
+
+* { box-sizing: border-box; }
+
+body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    margin: 0;
+    padding: clamp(24px, 6vw, 64px);
+    display: grid;
+    place-items: center;
+    background: radial-gradient(90vmax 70vmax at 78% 108%, var(--sky2), transparent 70%) var(--sky);
+    color: var(--ink);
+    font: 400 16px/1.5 "Mona Sans", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+}
+
+.oauth-consent {
+    width: min(100%, 34rem);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.oauth-consent h1 {
+    margin: 0 0 24px;
+    font-size: clamp(36px, 5vw, 52px);
+    font-weight: 560;
+    font-stretch: 118%;
+    letter-spacing: -.032em;
+    line-height: 1.04;
+    text-wrap: balance;
+}
+
+.oauth-consent p {
+    margin: 8px 0;
+    color: var(--mut);
+}
+
+.oauth-client bdi,
+.oauth-destination code,
+.oauth-scope code {
+    color: var(--ink);
+    font-weight: 600;
+}
+
+.oauth-consent form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 30px;
+}
+
+.oauth-consent button {
+    min-height: 56px;
+    padding: 8px 28px;
+    border: 0;
+    border-radius: 28px;
+    background: var(--press);
+    color: var(--ink);
+    cursor: pointer;
+    font: inherit;
+    font-weight: 600;
+    transition: transform .2s;
+}
+
+.oauth-consent button[value="allow"] {
+    background: var(--ink);
+    color: var(--sky);
+}
+
+.oauth-consent button:hover { transform: scale(1.03); }
+.oauth-consent button:active { transform: scale(.97); }
+.oauth-consent button:focus-visible { outline: 2px solid var(--lit); outline-offset: 3px; }
+
+@media (max-width: 460px) {
+    .oauth-consent form { flex-direction: column; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .oauth-consent button { transition: none; transform: none; }
+}

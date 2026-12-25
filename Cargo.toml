@@ -9,22 +9,17 @@ publish = false
 count = ["mote/count"]
 
 [dependencies]
-# Local mote branch commits until the OAuth and MCP catalog changes share a release.
-mote = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
-mote-pg = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909", features = ["listen"] }
+mote = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
+mote-pg = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3", features = ["listen"] }
+mote-auth = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3", features = ["tls", "server"] }
+mote-files = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
+mote-tls = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
 
-mote-auth = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909", features = ["tls", "server"] }
-mote-files = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
-mote-tls = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
-
-mote-mcp = { git = "file:///home/snowbear/.local/share/agentpack/projects/mote", rev = "f55e1ca429dd464c0bbf92afec3fecc4e3cde747" }
-
-[patch."file:///home/snowbear/.local/share/agentpack/projects/mote"]
-mote = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
+mote-mcp = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
 
 [dev-dependencies]
 # `mote_pg::test` gives each test a schema of its own.
-mote-pg = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909", features = ["test"] }
+mote-pg = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3", features = ["test"] }
 
 [workspace]
 
