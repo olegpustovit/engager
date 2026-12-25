@@ -12,4 +12,6 @@ Set DATA_DIR to a persistent directory. Copies serving the same database also ne
 
 Run mote t and mote check. The tests need PostgreSQL, permission to create disposable databases, and Node.js. The budget runner requires a public 200 and uses /healthz. Its allocation count covers that route. Use a configured development environment for mote check. Only sign-in needs a real OIDC provider during ordinary use.
 
+Rebuild embedded page assets with make ui after the UI branch is merged.
+
 The contract lives in [docs/CONTRACT.md](docs/CONTRACT.md).

@@ -9,5 +9,6 @@ target = "aarch64"
 read_path = "/healthz"
 idle_memory_kb = 192
 allocs_per_read = 1
-binary_kb = 2800
+# Includes room for the UI branch’s compressed assets and fonts.
+binary_kb = 2944
 rebuild_ms = 1000
