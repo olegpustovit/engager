@@ -55,10 +55,18 @@ Streamable HTTP, OAuth 2.1 (this app is its own authorization server: dynamic re
 
 Tools, descriptions, schemas, checks and error sentences: exactly `prototype/mcp/engager.mjs` (get_guide, update_guide, save_lessons, add_targets, list_drafts, save_draft, mark_posted, reconcile_drafts, delete_draft), plus four the prototype left to the real app:
 
-- `list_targets` (read): `status` todo|done|skipped|feedback, `day`, `platform`, `limit` 1-50 (20), `before` (id cursor). Short fields.
-- `update_target`: `id`, `reply` and/or `why`. Refuses when the user edited the reply (`reply` not null and different from `draft`) or the target is not todo.
+- `list_targets` (read): `status` todo|done|skipped|feedback, `day`, `platform`, `limit` 1-200 (20), `before` (id cursor). Short fields, with `followers`, `role` and `feedback` (the user's chips and note as a list).
+- `update_target`: `id` and any of `reply`, `why`, `day`, `url`, `name`, `handle`, `role`, `followers`, `posted`, `text`. A new `reply` or `why` is refused when the user edited the reply (`reply` not null and different from `draft`) or the target is not todo. A new link is refused when another target has it. The id never changes.
 - `list_posts` (read): `platform`, `kind`, `needs` ("numbers": no snapshot in 7 days; "text": empty text), `limit`, `before`.
 - `add_stats`: up to 100 of `{url or id, date, views, eng, likes, replies, reposts, saves, text?, posted?, kind?}`. One snapshot per post and date; sending it again replaces that one. Creates an unknown post from its url.
+
+Beyond the prototype, for moving a history into Engager and correcting it:
+
+- `add_targets` also takes `day` (for all, or per target; default today in UTC) and a `status` per target. `text` may be left out when `why` holds a summary; the page then labels it as one. The answer adds `targets`: `{id, url, added}` for each link sent, in order; `already_saved` repeats links as they were sent.
+- Target links are stored in one spelling and compared by post: the status number on X; the activity, ugcPost or share number on LinkedIn; otherwise the link without query, fragment and closing slash. Targets saved earlier are compared the same way. `lnkd.in` links are not followed, so a short and a full link to one post count as two.
+- `get_target` (read): everything about one target, with `history`: the last 50 status changes made by agents, `{status, was, by, at, note?}`. Changes the user makes on the page are not in it.
+- `set_target_status`: up to 100 `ids`, `status`, `note`; with done also `replied_at`, and `replied_url` for a single id, which starts tracking the reply as the page does. Answers `updated`, `not_found`, `unchanged`.
+- `delete_target`: up to 100 `ids`, all or nothing. Targets that are not todo, were edited or have feedback need `user_asked`.
 
 Skills: `skill://find-engagement/SKILL.md` and `skill://write-posts/SKILL.md`, through the Skills extension and ordinary resources, text as in the prototype. `agent` in documents is the OAuth client's name.
 Every read-check-write tool runs in one transaction that locks the user row first, so `seen` in save_draft cannot race.

@@ -1,7 +1,9 @@
 mod catalog;
 mod drafts;
 mod guide;
+mod link;
 mod similarity;
+mod targets;
 mod tracking;
 mod value;
 
@@ -151,7 +153,8 @@ impl Store<'_> {
     }
 }
 
-fn platform(url: &str) -> Option<&'static str> {
+/// The host of an http(s) link in lower case.
+fn host(url: &str) -> Option<String> {
     let (scheme, tail) = url.split_once("://")?;
     if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
         return None;
@@ -169,6 +172,11 @@ fn platform(url: &str) -> Option<&'static str> {
     }) {
         return None;
     }
+    Some(host)
+}
+
+fn platform(url: &str) -> Option<&'static str> {
+    let host = host(url)?;
     let is = |domain| host == domain || host.strip_suffix(domain).is_some_and(|s| s.ends_with('.'));
     if is("x.com") || is("twitter.com") {
         Some("x")
@@ -292,9 +300,12 @@ async fn transact(owner: i64, by: &str, name: &str, read: bool, args: V) -> Resu
         "mark_posted" => drafts::mark(&mut store, &args).await,
         "reconcile_drafts" => drafts::reconcile(&mut store, &args).await,
         "delete_draft" => drafts::delete(&mut store, &args).await,
-        "add_targets" => tracking::add_targets(&mut store, &args).await,
-        "list_targets" => tracking::list_targets(&mut store, &args).await,
-        "update_target" => tracking::update_target(&mut store, &args).await,
+        "add_targets" => targets::add(&mut store, &args).await,
+        "list_targets" => targets::list(&mut store, &args).await,
+        "get_target" => targets::get(&mut store, &args).await,
+        "update_target" => targets::update(&mut store, &args).await,
+        "set_target_status" => targets::set_status(&mut store, &args).await,
+        "delete_target" => targets::delete(&mut store, &args).await,
         "list_posts" => tracking::list_posts(&mut store, &args).await,
         "add_stats" => tracking::add_stats(&mut store, &args).await,
         _ => unreachable!("registered tool"),

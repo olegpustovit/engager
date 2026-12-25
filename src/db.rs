@@ -152,6 +152,41 @@ ORDER BY body->>'day' DESC, id DESC LIMIT $6"#;
         Ok(rows)
     }
 
+    pub struct TargetUrls<'a> {
+        pub id: &'a str,
+        pub url: &'a str,
+    }
+
+    impl<'a> TargetUrls<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { id: super::need(r.text()?, "id")?, url: super::need(r.text()?, "url")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.extend_from_slice(b",\"url\":");
+            json::str(out, self.url.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn target_urls(db: &mut Pg, owner: i64, mut row: impl FnMut(TargetUrls<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT id, body->>'url' AS "url!" FROM docs WHERE owner = $1 AND kind = 'targets' AND body->>'url' IS NOT NULL ORDER BY id"#;
+        let params = [Param::Int8(owner)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match TargetUrls::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
     /// Calls `row` for each row and returns how many there were.
     pub async fn posts(
         db: &mut Pg,

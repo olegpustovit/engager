@@ -26,25 +26,26 @@ pub fn edited(target: &V) -> bool {
     !matches!(target.get("reply"), V::Null) && target.get("reply").as_json() != target.get("draft").as_json()
 }
 
+/// What the user said about a target: the chips they chose, then their own words.
+pub fn notes(target: &V) -> Vec<&str> {
+    let fb = target.get("fb");
+    fb.a("post")
+        .iter()
+        .chain(fb.a("reply"))
+        .chain([fb.get("note")])
+        .filter_map(V::string)
+        .filter(|note| !trim(note).is_empty())
+        .collect()
+}
+
 fn feedback(targets: &[Doc]) -> String {
     let mut lines = Vec::new();
     for t in targets {
-        let fb = t.body.get("fb");
         let changed = edited(&t.body);
-        if t.body.get("learned").truthy()
-            || (!changed && fb.a("post").is_empty() && fb.a("reply").is_empty() && trim(fb.s("note")).is_empty())
-        {
+        let notes = notes(&t.body).join(". ");
+        if t.body.get("learned").truthy() || (!changed && notes.is_empty()) {
             continue;
         }
-        let notes = fb
-            .a("post")
-            .iter()
-            .chain(fb.a("reply"))
-            .chain([fb.get("note")])
-            .filter_map(V::string)
-            .filter(|note| !note.is_empty())
-            .collect::<Vec<_>>()
-            .join(". ");
         let mut line = format!("- {} ({}): {notes}", t.id, t.body.s("name"));
         if changed {
             line.push_str(&format!(

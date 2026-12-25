@@ -2,9 +2,10 @@ use super::run;
 use mote_mcp::{Hints, Skill, Tool};
 
 const WRITE: Hints = Hints { read_only: false, destructive: false, idempotent: false, open_world: false };
+const IDEMPOTENT: Hints = Hints { idempotent: true, ..WRITE };
 const DESTRUCTIVE: Hints = Hints { destructive: true, ..WRITE };
 
-pub static TOOLS: [Tool; 13] = [
+pub static TOOLS: [Tool; 16] = [
     Tool {
         name: r#"get_guide"#,
         title: "",
@@ -38,8 +39,8 @@ pub static TOOLS: [Tool; 13] = [
     Tool {
         name: r#"add_targets"#,
         title: "",
-        description: r#"Adds posts worth replying to, each with a drafted reply. They appear in the user's Replies at once. A post already saved is skipped and reported."#,
-        input: r#"{"type":"object","properties":{"targets":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Link to the post"},"name":{"type":"string","description":"Author name"},"handle":{"type":"string","description":"Handle without @"},"role":{"type":"string","description":"What they do"},"followers":{"type":"integer"},"posted":{"type":"string","description":"Date of the post, YYYY-MM-DD"},"text":{"type":"string","description":"Full text of the post"},"why":{"type":"string","description":"Why this one, one sentence"},"reply":{"type":"string","description":"The reply to suggest"}},"required":["url","name","text","reply"],"additionalProperties":false},"minItems":1,"maxItems":50}},"required":["targets"],"additionalProperties":false}"#,
+        description: r#"Adds posts worth replying to, each with a drafted reply. They appear in the user's Replies at once. A post already saved is skipped and reported, also when its link is spelled differently. For past batches, send the day and status."#,
+        input: r#"{"type":"object","properties":{"targets":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Link to the post"},"name":{"type":"string","description":"Author name"},"handle":{"type":"string","description":"Handle without @"},"role":{"type":"string","description":"What they do"},"followers":{"type":"integer"},"posted":{"type":"string","description":"Date of the post, YYYY-MM-DD"},"text":{"type":"string","description":"Full text of the post. Leave it out when you only have a summary, and put that in why"},"why":{"type":"string","description":"Why this one, one sentence. Required without text"},"reply":{"type":"string","description":"The reply to suggest"},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD, when it differs from the others"},"status":{"type":"string","description":"Default todo","enum":["todo","done","skipped"]}},"required":["url","name","reply"],"additionalProperties":false},"minItems":1,"maxItems":50},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD. Default today, UTC"}},"required":["targets"],"additionalProperties":false}"#,
         output: None,
         hints: WRITE,
         streams: false,
@@ -99,21 +100,51 @@ pub static TOOLS: [Tool; 13] = [
         name: r#"list_targets"#,
         title: "",
         description: r#"Lists saved replies with short fields. Use feedback to find unlearned feedback."#,
-        input: r#"{"type":"object","properties":{"status":{"type":"string","description":"Which replies to list","enum":["todo","done","skipped","feedback"]},"day":{"type":"string","description":"Day, YYYY-MM-DD"},"platform":{"type":"string","description":"Platform","enum":["linkedin","x"]},"limit":{"type":"integer","minimum":1,"maximum":50,"default":20},"before":{"type":"string","description":"Previous page’s last id"}},"required":[],"additionalProperties":false}"#,
+        input: r#"{"type":"object","properties":{"status":{"type":"string","description":"Which replies to list","enum":["todo","done","skipped","feedback"]},"day":{"type":"string","description":"Day, YYYY-MM-DD"},"platform":{"type":"string","description":"Platform","enum":["linkedin","x"]},"limit":{"type":"integer","minimum":1,"maximum":200,"default":20,"description":"Targets a page, at most 200"},"before":{"type":"string","description":"The \"before\" value of the previous page. Start again without it after changing days"}},"required":[],"additionalProperties":false}"#,
         output: None,
         hints: Hints::READ,
         streams: false,
         run: |call| Box::pin(run(call, r#"list_targets"#, Hints::READ.read_only)),
     },
     Tool {
+        name: r#"get_target"#,
+        title: "",
+        description: r#"One target in full: the whole text, feedback, and the status changes made by agents."#,
+        input: r#"{"type":"object","properties":{"id":{"type":"string","description":"Target id"}},"required":["id"],"additionalProperties":false}"#,
+        output: None,
+        hints: Hints::READ,
+        streams: false,
+        run: |call| Box::pin(run(call, r#"get_target"#, Hints::READ.read_only)),
+    },
+    Tool {
         name: r#"update_target"#,
         title: "",
-        description: r#"Changes the suggested reply or why on a target the user has not edited."#,
-        input: r#"{"type":"object","properties":{"id":{"type":"string","description":"Target id"},"reply":{"type":"string","description":"New reply to suggest"},"why":{"type":"string","description":"Why this one, one sentence"}},"required":["id"],"additionalProperties":false}"#,
+        description: r#"Corrects a target. A new reply or why works only on a todo target whose reply the user has not edited. The id stays the same when the day changes."#,
+        input: r#"{"type":"object","properties":{"id":{"type":"string","description":"Target id"},"reply":{"type":"string","description":"New reply to suggest"},"why":{"type":"string","description":"Why this one, one sentence"},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD"},"url":{"type":"string","description":"Link to the post"},"name":{"type":"string","description":"Author name"},"handle":{"type":"string","description":"Handle without @"},"role":{"type":"string","description":"What they do"},"followers":{"type":"integer"},"posted":{"type":"string","description":"Date of the post, YYYY-MM-DD"},"text":{"type":"string","description":"Full text of the post"}},"required":["id"],"additionalProperties":false}"#,
         output: None,
         hints: WRITE,
         streams: false,
         run: |call| Box::pin(run(call, r#"update_target"#, WRITE.read_only)),
+    },
+    Tool {
+        name: r#"set_target_status"#,
+        title: "",
+        description: r#"Marks up to 100 targets as done (the user replied), skipped or todo. Use it for what the user already did or asked for. Targets that already have the status are returned as unchanged."#,
+        input: r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string","description":"Target id"},"minItems":1,"maxItems":100},"status":{"type":"string","description":"New status","enum":["todo","done","skipped"]},"note":{"type":"string","description":"Why, kept in the target's history","maxLength":300},"replied_url":{"type":"string","description":"Link to the user's reply, to follow its numbers. Only with done and one id"},"replied_at":{"type":"string","description":"When the user replied, YYYY-MM-DD or a UTC time such as 2026-01-31T09:30:00Z. Only with done. Default now"}},"required":["ids","status"],"additionalProperties":false}"#,
+        output: None,
+        hints: IDEMPOTENT,
+        streams: false,
+        run: |call| Box::pin(run(call, r#"set_target_status"#, IDEMPOTENT.read_only)),
+    },
+    Tool {
+        name: r#"delete_target"#,
+        title: "",
+        description: r#"Deletes targets for good, such as duplicates. A target that was replied to, skipped, edited or commented on needs user_asked, which is true only when the user told you to delete it."#,
+        input: r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string","description":"Target id"},"minItems":1,"maxItems":100},"user_asked":{"type":"boolean"}},"required":["ids"],"additionalProperties":false}"#,
+        output: None,
+        hints: DESTRUCTIVE,
+        streams: false,
+        run: |call| Box::pin(run(call, r#"delete_target"#, DESTRUCTIVE.read_only)),
     },
     Tool {
         name: r#"list_posts"#,

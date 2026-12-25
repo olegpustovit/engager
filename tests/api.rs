@@ -539,7 +539,7 @@ fn oauth_connections_and_mcp_tools_are_owner_scoped() {
         true
     })
     .unwrap();
-    assert_eq!(count, 13);
+    assert_eq!(count, 16);
     let skills = app.rpc(&token, "skills/list", "{}").ok(200);
     assert!(
         skills.body.contains("skill://find-engagement/SKILL.md")
@@ -670,6 +670,103 @@ fn mcp_guide_targets_posts_and_reconciliation() {
     assert!(state.contains(r#""views": 43"#) && !state.contains(r#""views": 42"#));
     assert_eq!(state.matches(r#""d": "2026-10-11""#).count(), 2);
     assert_eq!(string(tool_data(&call("delete_draft", &format!(r#"{{"id":"{draft_id}"}}"#))), "deleted"), draft_id);
+}
+
+#[test]
+fn mcp_targets_can_be_migrated_corrected_and_deleted() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let (alice, bob) = (db.account(1), db.account(2));
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let (_, bob_token, _) = connect_agent(&app, &bob, "Other");
+    let call = |name: &str, args: &str| app.call(&token, name, args).ok(200);
+    let data = |name: &str, args: &str| tool_data(&call(name, args)).to_owned();
+    let target = |url: &str, more: &str| format!(r#"{{"url":"{url}","name":"Author","reply":"A reply"{more}}}"#);
+    let add = |targets: &[String], more: &str| {
+        data("add_targets", &format!(r#"{{"targets":[{}]{more}}}"#, targets.join(",")))
+    };
+    let listed = |args: &str| data("list_targets", args);
+
+    // A link saved before links were normalized still counts.
+    app.doc(
+        "PUT",
+        "targets/old",
+        &alice,
+        r#"{"day":"2026-12-01","n":1,"plat":"x","name":"Old","url":"https://twitter.com/Old/status/9?s=20","draft":"Hi","reply":null,"status":"todo"}"#,
+    )
+    .ok(200);
+    let text = r#","text":"A post","followers":6890,"role":"Founder""#;
+    let links = [
+        "https://x.com/Some/status/1",
+        "https://x.com/some/status/1/",
+        "https://twitter.com/some/status/1",
+        "https://x.com/some/status/1?s=20",
+        "https://x.com/old/status/9",
+    ];
+    let saved = add(&links.map(|url| target(url, text)), r#","day":"2026-12-21""#);
+    assert_eq!(nested(&saved, "added"), r#"["2026-12-21-x-01"]"#);
+    assert_eq!(nested(&saved, "already_saved").matches("https://").count(), 4);
+    assert!(nested(&saved, "targets").contains("https://x.com/some/status/1"));
+    let saved = add(&["https://lnkd.in/p/aB", "https://lnkd.in/p/aB/"].map(|url| target(url, text)), "");
+    assert_eq!(nested(&saved, "already_saved"), r#"["https://lnkd.in/p/aB/"]"#);
+
+    // A summary is enough, and a past batch keeps its day and status.
+    assert!(
+        call("add_targets", &format!(r#"{{"targets":[{}]}}"#, target("https://x.com/a/status/2", "")))
+            .body
+            .contains("needs the text")
+    );
+    let past = target("https://x.com/a/status/2", r#","why":"A summary","day":"2026-12-20","status":"done""#);
+    assert_eq!(nested(&add(&[past], ""), "added"), r#"["2026-12-20-x-01"]"#);
+    assert!(listed(r#"{"day":"2026-12-20","status":"done"}"#).contains("A summary"));
+    let day = listed(r#"{"day":"2026-12-21","limit":200}"#);
+    assert!(day.contains(r#""followers":6890"#) && day.contains(r#""role":"Founder""#));
+    assert!(call("list_targets", r#"{"limit":201}"#).body.contains("between 1 and 200"));
+
+    // Status: many at once, safe to repeat, with a record of who changed it.
+    let done = r#"{"ids":["2026-12-21-x-01","2026-12-21-x-01","nope"],"status":"done","note":"Migrated"}"#;
+    let first = data("set_target_status", done);
+    assert_eq!(nested(&first, "updated"), r#"["2026-12-21-x-01"]"#);
+    assert_eq!(nested(&first, "not_found"), r#"["nope"]"#);
+    assert_eq!(nested(&data("set_target_status", done), "unchanged"), r#"["2026-12-21-x-01"]"#);
+    assert!(listed(r#"{"status":"done"}"#).contains("2026-12-21-x-01"));
+    assert!(!listed(r#"{"status":"todo"}"#).contains("2026-12-21-x-01"));
+    let link = r#"{"ids":["2026-12-21-x-01"],"status":"done","replied_url":"https://x.com/me/status/77","replied_at":"2026-12-21"}"#;
+    assert_eq!(nested(&data("set_target_status", link), "updated"), r#"["2026-12-21-x-01"]"#);
+    let full = data("get_target", r#"{"id":"2026-12-21-x-01"}"#);
+    let full = nested(&full, "target");
+    assert_eq!((string(full, "done_at"), number(full, "followers")), ("2026-12-21".into(), 6890));
+    assert_eq!(nested(full, "history").matches(r#""by":"Scout""#).count(), 2);
+    assert!(nested(full, "history").contains("Migrated"));
+    assert!(data("list_posts", r#"{"kind":"reply"}"#).contains("x-77"));
+    assert!(call("set_target_status", &link.replace("\"done\"", "\"skipped\"")).body.contains("go with status done"));
+    assert!(
+        call("set_target_status", &link.replace("2026-12-21\"}", "yesterday\"}")).body.contains("replied_at must be")
+    );
+
+    // Corrections, also on a finished target. The suggestion stays protected.
+    let moved = r#"{"id":"2026-12-21-x-01","day":"2026-12-20","followers":7000}"#;
+    assert_eq!(string(&data("update_target", moved), "updated"), "2026-12-21-x-01");
+    let moved = app.sync(&alice, 0).body;
+    assert!(moved.contains(r#""n": 2"#) && moved.contains(r#""fol": 7000"#));
+    assert!(call("update_target", r#"{"id":"2026-12-21-x-01","reply":"New"}"#).body.contains("not todo"));
+    assert!(call("update_target", r#"{"id":"2026-12-21-x-01"}"#).body.contains("at least one field"));
+    assert!(
+        call("update_target", r#"{"id":"old","url":"https://twitter.com/a/status/2"}"#)
+            .body
+            .contains("already has this link")
+    );
+
+    // Deleting is all or nothing, asks for the user's word when they used the target, and stays inside the account.
+    app.doc("PATCH", "targets/old", &alice, r#"{"fb":{"note":"Too short"}}"#).ok(200);
+    assert_eq!(nested(nested(&data("get_target", r#"{"id":"old"}"#), "target"), "feedback"), r#"["Too short"]"#);
+    let both = r#"{"ids":["2026-12-20-x-01","old"]"#;
+    assert!(call("delete_target", &format!("{both}}}")).body.contains("Nothing was deleted"));
+    let foreign = app.call(&bob_token, "delete_target", &format!(r#"{both},"user_asked":true}}"#)).ok(200);
+    assert_eq!(nested(tool_data(&foreign), "deleted"), "[]");
+    let gone = data("delete_target", &format!(r#"{both},"user_asked":true}}"#));
+    assert_eq!(nested(&gone, "deleted"), r#"["2026-12-20-x-01","old"]"#);
+    assert!(call("get_target", r#"{"id":"old"}"#).body.contains("There is no target old"));
 }
 
 #[test]

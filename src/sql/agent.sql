@@ -12,6 +12,9 @@ WHERE owner = $1 AND kind = 'targets'
     )))
 ORDER BY body->>'day' DESC, id DESC LIMIT $6;
 
+-- name: target_urls(owner)
+SELECT id, body->>'url' AS "url!" FROM docs WHERE owner = $1 AND kind = 'targets' AND body->>'url' IS NOT NULL ORDER BY id;
+
 -- name: posts(owner, platform?, kind?, needs?, before?, limit) -> Document
 WITH anchor AS (SELECT coalesce(body->>'date', '') AS day, id FROM docs WHERE owner = $1 AND kind = 'posts' AND id = $5::text)
 SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs
