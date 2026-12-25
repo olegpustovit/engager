@@ -6,50 +6,68 @@ use mote_pg::{Error, Param, Pg, Row};
 use std::io;
 
 /// Every file in migrations/, for `mote_pg::migrate`.
-pub const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+pub const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_engager.sql")),
+    (3, include_str!("../migrations/0003_sessions.sql")),
+];
 
-/// Queries from `src/sql/items.sql`.
-pub mod items {
+/// Queries from `src/sql/account.sql`.
+pub mod account {
     use super::*;
 
-    pub struct Item<'a> {
-        pub id: i64,
-        pub title: &'a str,
-        pub done: bool,
-        pub created_at: Timestamp,
+    pub struct Me<'a> {
+        pub name: &'a str,
+        pub email: &'a str,
+        pub provider: Option<&'a str>,
+        pub model: Option<&'a str>,
+        pub hint: Option<&'a str>,
     }
 
-    impl<'a> Item<'a> {
+    impl<'a> Me<'a> {
         fn read(mut r: Row<'a>) -> io::Result<Self> {
             Ok(Self {
-                id: super::need(r.int8()?, "id")?,
-                title: super::need(r.text()?, "title")?,
-                done: super::need(r.bool()?, "done")?,
-                created_at: super::need(r.timestamptz()?.map(Timestamp), "created_at")?,
+                name: super::need(r.text()?, "name")?,
+                email: super::need(r.text()?, "email")?,
+                provider: r.text()?,
+                model: r.text()?,
+                hint: r.text()?,
             })
         }
 
         /// Appends this row as a JSON object.
         pub fn write_json(&self, out: &mut Vec<u8>) {
-            out.extend_from_slice(b"{\"id\":");
-            json::num(out, self.id, 1);
-            out.extend_from_slice(b",\"title\":");
-            json::str(out, self.title.as_bytes());
-            out.extend_from_slice(b",\"done\":");
-            out.extend_from_slice(if self.done { b"true" } else { b"false" });
-            out.extend_from_slice(b",\"created_at\":");
-            self.created_at.write_json(out);
+            out.extend_from_slice(b"{\"name\":");
+            json::str(out, self.name.as_bytes());
+            out.extend_from_slice(b",\"email\":");
+            json::str(out, self.email.as_bytes());
+            out.extend_from_slice(b",\"provider\":");
+            match self.provider {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(b",\"model\":");
+            match self.model {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(b",\"hint\":");
+            match self.hint {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
             out.push(b'}');
         }
     }
 
     /// Calls `row` for each row and returns how many there were.
-    pub async fn list(db: &mut Pg, below: i64, limit: i64, mut row: impl FnMut(Item<'_>)) -> Result<u32, Error> {
-        static SQL: &str = r"SELECT id, title, done, created_at FROM items WHERE id < $1 ORDER BY id DESC LIMIT $2";
-        let params = [Param::Int8(below), Param::Int8(limit)];
+    pub async fn me(db: &mut Pg, owner: i64, mut row: impl FnMut(Me<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r"SELECT u.name, u.email, a.provider, a.model, a.hint
+FROM users u LEFT JOIN ai_keys a ON a.owner = u.id WHERE u.id = $1";
+        let params = [Param::Int8(owner)];
         let mut failed = Ok(());
         let rows = db
-            .query(SQL, &params, |r| match Item::read(r) {
+            .query(SQL, &params, |r| match Me::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })
@@ -57,64 +75,17 @@ pub mod items {
         failed?;
         Ok(rows)
     }
+}
 
-    /// Calls `row` for each row and returns how many there were.
-    pub async fn get(db: &mut Pg, id: i64, mut row: impl FnMut(Item<'_>)) -> Result<u32, Error> {
-        static SQL: &str = r"SELECT id, title, done, created_at FROM items WHERE id = $1";
-        let params = [Param::Int8(id)];
-        let mut failed = Ok(());
-        let rows = db
-            .query(SQL, &params, |r| match Item::read(r) {
-                Ok(read) => row(read),
-                Err(e) => failed = Err(e),
-            })
-            .await?;
-        failed?;
-        Ok(rows)
-    }
+/// Queries from `src/sql/docs.sql`.
+pub mod docs {
+    use super::*;
 
-    /// Calls `row` for each row and returns how many there were.
-    pub async fn create(db: &mut Pg, title: &str, done: bool, mut row: impl FnMut(Item<'_>)) -> Result<u32, Error> {
-        static SQL: &str = r"INSERT INTO items (title, done) VALUES ($1, $2) RETURNING id, title, done, created_at";
-        let params = [Param::Text(title), Param::Bool(done)];
-        let mut failed = Ok(());
-        let rows = db
-            .query(SQL, &params, |r| match Item::read(r) {
-                Ok(read) => row(read),
-                Err(e) => failed = Err(e),
-            })
-            .await?;
-        failed?;
-        Ok(rows)
-    }
-
-    /// Calls `row` for each row and returns how many there were.
-    pub async fn update(
-        db: &mut Pg,
-        id: i64,
-        title: &str,
-        done: bool,
-        mut row: impl FnMut(Item<'_>),
-    ) -> Result<u32, Error> {
-        static SQL: &str =
-            r"UPDATE items SET title = $2, done = $3 WHERE id = $1 RETURNING id, title, done, created_at";
-        let params = [Param::Int8(id), Param::Text(title), Param::Bool(done)];
-        let mut failed = Ok(());
-        let rows = db
-            .query(SQL, &params, |r| match Item::read(r) {
-                Ok(read) => row(read),
-                Err(e) => failed = Err(e),
-            })
-            .await?;
-        failed?;
-        Ok(rows)
-    }
-
-    pub struct Delete {
+    pub struct Account {
         pub id: i64,
     }
 
-    impl Delete {
+    impl Account {
         fn read(mut r: Row<'_>) -> io::Result<Self> {
             Ok(Self { id: super::need(r.int8()?, "id")? })
         }
@@ -128,12 +99,495 @@ pub mod items {
     }
 
     /// Calls `row` for each row and returns how many there were.
-    pub async fn delete(db: &mut Pg, id: i64, mut row: impl FnMut(Delete)) -> Result<u32, Error> {
-        static SQL: &str = r"DELETE FROM items WHERE id = $1 RETURNING id";
-        let params = [Param::Int8(id)];
+    pub async fn account(
+        db: &mut Pg,
+        subject: &str,
+        email: &str,
+        name: &str,
+        mut row: impl FnMut(Account),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r"INSERT INTO users (subject, email, name, rev) VALUES ($1, $2, $3, 1)
+ON CONFLICT (subject) DO UPDATE SET email = excluded.email, name = excluded.name
+RETURNING id";
+        let params = [Param::Text(subject), Param::Text(email), Param::Text(name)];
         let mut failed = Ok(());
         let rows = db
-            .query(SQL, &params, |r| match Delete::read(r) {
+            .query(SQL, &params, |r| match Account::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub async fn init_guide(db: &mut Pg, owner: i64) -> Result<(), Error> {
+        static SQL: &str = r"INSERT INTO docs (owner, kind, id, body, rev)
+VALUES ($1, 'guide', 'main', jsonb_build_object('x', 15, 'linkedin', 15, 'min', 0, 'max', 50000,
+    'who', '', 'topics', '', 'skip', '', 'voice', '', 'own', '', 'facts', '',
+    'by', 'me', 'updated', (now() AT TIME ZONE 'UTC')::date::text), 1)
+ON CONFLICT DO NOTHING";
+        let params = [Param::Int8(owner)];
+        db.query(SQL, &params, |_| {}).await?;
+        Ok(())
+    }
+
+    pub struct Revision {
+        pub rev: i64,
+    }
+
+    impl Revision {
+        fn read(mut r: Row<'_>) -> io::Result<Self> {
+            Ok(Self { rev: super::need(r.int8()?, "rev")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"rev\":");
+            json::num(out, self.rev, 1);
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn rev(db: &mut Pg, owner: i64, mut row: impl FnMut(Revision)) -> Result<u32, Error> {
+        static SQL: &str = r"SELECT rev FROM users WHERE id = $1";
+        let params = [Param::Int8(owner)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Revision::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn bump(db: &mut Pg, owner: i64, mut row: impl FnMut(Revision)) -> Result<u32, Error> {
+        static SQL: &str = r"UPDATE users SET rev = rev + 1 WHERE id = $1 RETURNING rev";
+        let params = [Param::Int8(owner)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Revision::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct Lock {
+        pub id: i64,
+    }
+
+    impl Lock {
+        fn read(mut r: Row<'_>) -> io::Result<Self> {
+            Ok(Self { id: super::need(r.int8()?, "id")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"id\":");
+            json::num(out, self.id, 1);
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn lock(db: &mut Pg, owner: i64, mut row: impl FnMut(Lock)) -> Result<u32, Error> {
+        static SQL: &str = r"SELECT id FROM users WHERE id = $1 FOR UPDATE";
+        let params = [Param::Int8(owner)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Lock::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub async fn snapshot(db: &mut Pg) -> Result<(), Error> {
+        static SQL: &str = r"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY";
+        let params = [];
+        db.query(SQL, &params, |_| {}).await?;
+        Ok(())
+    }
+
+    pub struct Document<'a> {
+        pub kind: &'a str,
+        pub id: &'a str,
+        pub body: Json<'a>,
+    }
+
+    impl<'a> Document<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self {
+                kind: super::need(r.text()?, "kind")?,
+                id: super::need(r.text()?, "id")?,
+                body: super::need(r.jsonb()?.map(Json), "body")?,
+            })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"kind\":");
+            json::str(out, self.kind.as_bytes());
+            out.extend_from_slice(b",\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.extend_from_slice(b",\"body\":");
+            out.extend_from_slice(self.body.0.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn full(db: &mut Pg, owner: i64, mut row: impl FnMut(Document<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r#"(SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = 'targets' ORDER BY body->>'day' DESC, id LIMIT 1000)
+UNION ALL
+(SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = 'posts' ORDER BY body->>'date' DESC NULLS LAST, id LIMIT 1000)
+UNION ALL
+(SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind IN ('drafts', 'lessons', 'guide'))"#;
+        let params = [Param::Int8(owner)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Document::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn delta(db: &mut Pg, owner: i64, since: i64, mut row: impl FnMut(Document<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND rev > $2 ORDER BY rev, kind, id"#;
+        let params = [Param::Int8(owner), Param::Int8(since)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Document::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct Gone<'a> {
+        pub kind: &'a str,
+        pub id: &'a str,
+    }
+
+    impl<'a> Gone<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { kind: super::need(r.text()?, "kind")?, id: super::need(r.text()?, "id")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"kind\":");
+            json::str(out, self.kind.as_bytes());
+            out.extend_from_slice(b",\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn gone(db: &mut Pg, owner: i64, since: i64, mut row: impl FnMut(Gone<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r"SELECT kind, id FROM gone WHERE owner = $1 AND rev > $2 ORDER BY rev, kind, id";
+        let params = [Param::Int8(owner), Param::Int8(since)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Gone::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub async fn put(db: &mut Pg, owner: i64, kind: &str, id: &str, body: &str, rev: i64) -> Result<(), Error> {
+        static SQL: &str = r"WITH saved AS (
+    INSERT INTO docs (owner, kind, id, body, rev) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (owner, kind, id) DO UPDATE SET body = excluded.body, rev = excluded.rev
+    RETURNING owner, kind, id
+)
+DELETE FROM gone USING saved WHERE (gone.owner, gone.kind, gone.id) = (saved.owner, saved.kind, saved.id)";
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id), Param::Jsonb(body), Param::Int8(rev)];
+        db.query(SQL, &params, |_| {}).await?;
+        Ok(())
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn patch(
+        db: &mut Pg,
+        owner: i64,
+        kind: &str,
+        id: &str,
+        body: &str,
+        rev: i64,
+        mut row: impl FnMut(Revision),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r"UPDATE docs SET body = engager_merge(docs.body, $4::jsonb), rev = $5
+WHERE owner = $1 AND kind = $2 AND id = $3 RETURNING rev";
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id), Param::Jsonb(body), Param::Int8(rev)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Revision::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub async fn remove(db: &mut Pg, owner: i64, kind: &str, id: &str, rev: i64) -> Result<(), Error> {
+        static SQL: &str = r"WITH removed AS (DELETE FROM docs WHERE owner = $1 AND kind = $2 AND id = $3 RETURNING owner, kind, id)
+INSERT INTO gone (owner, kind, id, rev) SELECT owner, kind, id, $4 FROM removed
+ON CONFLICT (owner, kind, id) DO UPDATE SET rev = excluded.rev";
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id), Param::Int8(rev)];
+        db.query(SQL, &params, |_| {}).await?;
+        Ok(())
+    }
+
+    pub struct ImportDoc<'a> {
+        pub id: &'a str,
+    }
+
+    impl<'a> ImportDoc<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { id: super::need(r.text()?, "id")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn import_doc(
+        db: &mut Pg,
+        owner: i64,
+        kind: &str,
+        id: &str,
+        body: &str,
+        rev: i64,
+        mut row: impl FnMut(ImportDoc<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r"WITH saved AS (
+    INSERT INTO docs (owner, kind, id, body, rev) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (owner, kind, id) DO UPDATE SET body = excluded.body, rev = excluded.rev
+    WHERE docs.kind = 'guide' AND docs.rev = 1
+    RETURNING owner, kind, id
+), cleared AS (
+    DELETE FROM gone USING saved WHERE (gone.owner, gone.kind, gone.id) = (saved.owner, saved.kind, saved.id)
+)
+SELECT id FROM saved";
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id), Param::Jsonb(body), Param::Int8(rev)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match ImportDoc::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn get(
+        db: &mut Pg,
+        owner: i64,
+        kind: &str,
+        id: &str,
+        mut row: impl FnMut(Document<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = $2 AND id = $3"#;
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Document::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn list(
+        db: &mut Pg,
+        owner: i64,
+        kind: &str,
+        limit: i64,
+        mut row: impl FnMut(Document<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = $2
+ORDER BY CASE kind WHEN 'targets' THEN body->>'day' WHEN 'drafts' THEN body->>'created' WHEN 'posts' THEN body->>'date' ELSE id END DESC NULLS LAST, id
+LIMIT $3"#;
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Int8(limit)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Document::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct FindUrl<'a> {
+        pub id: &'a str,
+    }
+
+    impl<'a> FindUrl<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { id: super::need(r.text()?, "id")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn find_url(
+        db: &mut Pg,
+        owner: i64,
+        kind: &str,
+        url: &str,
+        mut row: impl FnMut(FindUrl<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r"SELECT id FROM docs WHERE owner = $1 AND kind = $2 AND kind IN ('targets', 'posts') AND md5(body->>'url') = md5($3) AND body->>'url' = $3 ORDER BY id LIMIT 1";
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Text(url)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match FindUrl::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct TargetNumber {
+        pub n: i64,
+    }
+
+    impl TargetNumber {
+        fn read(mut r: Row<'_>) -> io::Result<Self> {
+            Ok(Self { n: super::need(r.int8()?, "n")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"n\":");
+            json::num(out, self.n, 1);
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn target_number(
+        db: &mut Pg,
+        owner: i64,
+        day: &str,
+        plat: &str,
+        mut row: impl FnMut(TargetNumber),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT coalesce(max(CASE WHEN body->>'n' ~ '^[0-9]{1,9}$' THEN (body->>'n')::bigint END), 0) AS "n!"
+FROM docs WHERE owner = $1 AND kind = 'targets' AND body->>'day' = $2 AND body->>'plat' = $3"#;
+        let params = [Param::Int8(owner), Param::Text(day), Param::Text(plat)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match TargetNumber::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct Clock<'a> {
+        pub now: &'a str,
+        pub day: &'a str,
+    }
+
+    impl<'a> Clock<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { now: super::need(r.text()?, "now")?, day: super::need(r.text()?, "day")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"now\":");
+            json::str(out, self.now.as_bytes());
+            out.extend_from_slice(b",\"day\":");
+            json::str(out, self.day.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn clock(db: &mut Pg, mut row: impl FnMut(Clock<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "now!",
+    to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "day!""#;
+        let params = [];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Clock::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct NewId<'a> {
+        pub id: &'a str,
+    }
+
+    impl<'a> NewId<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { id: super::need(r.text()?, "id")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn new_id(db: &mut Pg, mut row: impl FnMut(NewId<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT replace(gen_random_uuid()::text, '-', '') AS "id!""#;
+        let params = [];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match NewId::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })
@@ -143,25 +597,9 @@ pub mod items {
     }
 }
 
-/// `timestamptz`: microseconds since 2000-01-01 UTC.
+/// A `json` or `jsonb` value, as the text the server sent.
 #[derive(Clone, Copy)]
-pub struct Timestamp(pub i64);
-impl Timestamp {
-    pub fn unix_micros(self) -> i64 {
-        self.0.saturating_add(946_684_800_000_000)
-    }
-    pub fn write_json(self, out: &mut Vec<u8>) {
-        match self.0 {
-            i64::MAX => json::str(out, b"infinity"),
-            i64::MIN => json::str(out, b"-infinity"),
-            _ => {
-                out.push(b'"');
-                json::rfc3339(out, self.unix_micros());
-                out.push(b'"');
-            }
-        }
-    }
-}
+pub struct Json<'a>(pub &'a str);
 
 /// A column that cannot be NULL, unless the schema has moved on since `mote sql` ran.
 fn need<T>(value: Option<T>, column: &str) -> io::Result<T> {
