@@ -9,21 +9,22 @@ publish = false
 count = ["mote/count"]
 
 [dependencies]
-mote = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote" }
-mote-pg = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-pg", features = ["listen"] }
+# Local mote branch commits until the OAuth and MCP catalog changes share a release.
+mote = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
+mote-pg = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909", features = ["listen"] }
 
-mote-auth = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-auth", features = ["tls", "server"] }
-mote-files = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-files" }
-mote-tls = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-tls" }
+mote-auth = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909", features = ["tls", "server"] }
+mote-files = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
+mote-tls = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
 
-mote-mcp = { git = "file:///home/snowbear/projects/work/mote-mcp-skills", rev = "564cb8341c1fa8797a8b61de1b6cf59d72c601f4" }
+mote-mcp = { git = "file:///home/snowbear/.local/share/agentpack/projects/mote", rev = "f55e1ca429dd464c0bbf92afec3fecc4e3cde747" }
 
-[patch."file:///home/snowbear/projects/work/mote-mcp-skills"]
-mote = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote" }
+[patch."file:///home/snowbear/.local/share/agentpack/projects/mote"]
+mote = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909" }
 
 [dev-dependencies]
 # `mote_pg::test` gives each test a schema of its own.
-mote-pg = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-pg", features = ["test"] }
+mote-pg = { git = "file:///home/snowbear/projects/work/mote-oauth", rev = "27c5ece24d666e2cda44570b5439880b1a109909", features = ["test"] }
 
 [workspace]
 

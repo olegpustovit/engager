@@ -56,10 +56,12 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 [[package]]
 name = "mote"
 version = "0.2.0"
+source = "git+file:///home/snowbear/projects/work/mote-oauth?rev=27c5ece24d666e2cda44570b5439880b1a109909#27c5ece24d666e2cda44570b5439880b1a109909"
 
 [[package]]
 name = "mote-auth"
 version = "0.2.0"
+source = "git+file:///home/snowbear/projects/work/mote-oauth?rev=27c5ece24d666e2cda44570b5439880b1a109909#27c5ece24d666e2cda44570b5439880b1a109909"
 dependencies = [
  "libc",
  "mote",
@@ -70,6 +72,7 @@ dependencies = [
 [[package]]
 name = "mote-files"
 version = "0.2.0"
+source = "git+file:///home/snowbear/projects/work/mote-oauth?rev=27c5ece24d666e2cda44570b5439880b1a109909#27c5ece24d666e2cda44570b5439880b1a109909"
 dependencies = [
  "libc",
  "mote",
@@ -78,7 +81,7 @@ dependencies = [
 [[package]]
 name = "mote-mcp"
 version = "0.2.0"
-source = "git+file:///home/snowbear/projects/work/mote-mcp-skills?rev=564cb8341c1fa8797a8b61de1b6cf59d72c601f4#564cb8341c1fa8797a8b61de1b6cf59d72c601f4"
+source = "git+file:///home/snowbear/.local/share/agentpack/projects/mote?rev=f55e1ca429dd464c0bbf92afec3fecc4e3cde747#f55e1ca429dd464c0bbf92afec3fecc4e3cde747"
 dependencies = [
  "mote",
 ]
@@ -86,6 +89,7 @@ dependencies = [
 [[package]]
 name = "mote-pg"
 version = "0.2.0"
+source = "git+file:///home/snowbear/projects/work/mote-oauth?rev=27c5ece24d666e2cda44570b5439880b1a109909#27c5ece24d666e2cda44570b5439880b1a109909"
 dependencies = [
  "mote",
 ]
@@ -93,6 +97,7 @@ dependencies = [
 [[package]]
 name = "mote-tls"
 version = "0.2.0"
+source = "git+file:///home/snowbear/projects/work/mote-oauth?rev=27c5ece24d666e2cda44570b5439880b1a109909#27c5ece24d666e2cda44570b5439880b1a109909"
 dependencies = [
  "mote",
  "ring",

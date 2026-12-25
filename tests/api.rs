@@ -392,6 +392,8 @@ fn connect_agent(app: &App, cookie: &str, name: &str) -> (String, String, String
     );
     assert!(app.send("GET", &query, "", "").ok(303).header("location").starts_with("/auth/login?return_to="));
     let consent = app.send("GET", &query, cookie, "").ok(200);
+    assert!(consent.body.contains("name=viewport") && consent.body.contains("class=oauth-consent"));
+    assert!(consent.header("content-security-policy").contains("font-src 'self'"));
     let nonce = consent.body.split_once("name=consent value=\"").unwrap().1.split('"').next().unwrap();
     let headers = format!("{cookie}{FORM}origin: {PUBLIC}\r\n");
     let allowed =
@@ -433,8 +435,32 @@ fn oauth_connections_and_mcp_tools_are_owner_scoped() {
         skills.body.contains("skill://find-engagement/SKILL.md")
             && skills.body.contains("skill://write-posts/SKILL.md")
     );
-    let body = app.rpc(&token, "resources/read", r#"{"uri":"skill://write-posts/SKILL.md"}"#).ok(200).body;
-    assert!(body.contains("# Write posts"));
+    let uri = r#"{"uri":"skill://write-posts/SKILL.md"}"#;
+    let entry = app.rpc(&token, "skills/get", uri).ok(200);
+    let skill = nested(nested(&entry.body, "result"), "skill");
+    assert_eq!(string(skill, "uri"), "skill://write-posts/SKILL.md");
+    let read = app.rpc(&token, "resources/read", uri).ok(200);
+    let files = nested(nested(&read.body, "result"), "contents");
+    let mut text = String::new();
+    j::array(files.as_bytes(), |v| {
+        let Val::Raw(file) = v else { panic!("expected skill resource") };
+        text = string(file, "text");
+        true
+    })
+    .unwrap();
+    assert!(text.contains("# Write posts\n\n1. Call get_guide"));
+    let mut hash = "sha256:".to_owned();
+    for byte in mote::hash::sha256(text.as_bytes()) {
+        use std::fmt::Write as _;
+        write!(hash, "{byte:02x}").unwrap();
+    }
+    j::array(nested(skill, "resources").as_bytes(), |v| {
+        let Val::Raw(resource) = v else { panic!("expected manifest entry") };
+        assert_eq!(string(resource, "digest"), hash);
+        assert_eq!(number(resource, "size"), text.len() as i64);
+        true
+    })
+    .unwrap();
     let saved =
         app.call(&token, "save_draft", r#"{"text":"A careful first draft for later.","platform":"linkedin"}"#).ok(200);
     let draft = nested(tool_data(&saved), "draft");
