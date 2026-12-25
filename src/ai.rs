@@ -336,3 +336,15 @@ pub fn decode_kek(encoded: &str) -> Option<[u8; 32]> {
     }
     (value & ((1 << bits) - 1) == 0).then_some(out)
 }
+
+#[cfg(test)]
+#[test]
+fn extracts_provider_text_without_exposing_other_fields() {
+    let anthropic = br#"{"content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Hello"},{"type":"text","text":" world"}]}"#;
+    assert_eq!(prompt_text(Provider::Anthropic, anthropic).as_deref(), Some("Hello world"));
+    let chat = br#"{"choices":[{"message":{"content":"Hello world","reasoning":"private"}},{"message":{"content":"ignored"}}]}"#;
+    for provider in [Provider::OpenAi, Provider::OpenRouter] {
+        assert_eq!(prompt_text(provider, chat).as_deref(), Some("Hello world"));
+        assert!(prompt_text(provider, br#"{"choices":[{"message":{"content":null}}]}"#).is_none());
+    }
+}

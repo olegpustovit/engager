@@ -1,5 +1,5 @@
 use super::{
-    Doc, Result, Store, V, fix, platform,
+    Doc, Result, Store, V, compare, fix, platform,
     similarity::{alike, trim},
     site,
 };
@@ -109,9 +109,16 @@ pub async fn save(store: &mut Store<'_>, args: &V) -> Result<V> {
             return Err(fix("platform is required for a new draft: linkedin or x."));
         }
         check(text, platform)?;
-        if let Some(twin) = store.list("drafts").await?.into_iter().find(|d| {
-            d.body.s("status") != "posted" && d.body.s("plat") == platform && alike(d.body.s("text"), text) > 0.85
-        }) {
+        let drafts = store.list("drafts").await?;
+        let proposed = text.to_owned();
+        let pl = platform.to_owned();
+        let twin = compare(move || {
+            drafts.into_iter().find(|d| {
+                d.body.s("status") != "posted" && d.body.s("plat") == pl && alike(d.body.s("text"), &proposed) > 0.85
+            })
+        })
+        .await?;
+        if let Some(twin) = twin {
             return Err(fix(format!(
                 "Draft {} already says almost the same. Change that one, or write something different.",
                 twin.id
@@ -253,13 +260,19 @@ pub async fn reconcile(store: &mut Store<'_>, args: &V) -> Result<V> {
     for p in args.a("published") {
         let url = p.s("url");
         let pl = platform(url);
-        let mut candidates = open
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| Some(d.body.s("plat")) == pl)
-            .map(|(i, d)| (i, alike(d.body.s("text"), p.s("text"))))
-            .collect::<Vec<_>>();
-        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let published = p.s("text").to_owned();
+        let (drafts, candidates) = compare(move || {
+            let mut candidates = open
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| Some(d.body.s("plat")) == pl)
+                .map(|(i, d)| (i, alike(d.body.s("text"), &published)))
+                .collect::<Vec<_>>();
+            candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+            (open, candidates)
+        })
+        .await?;
+        open = drafts;
         let Some(&(i, score)) = candidates.first() else {
             none.push(url.into());
             continue;

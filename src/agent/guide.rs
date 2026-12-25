@@ -1,5 +1,5 @@
 use super::{
-    Doc, Result, Store, V, catalog, fix,
+    Doc, Result, Store, V, catalog, compare, fix,
     similarity::{alike, space, trim},
 };
 use crate::web;
@@ -155,9 +155,17 @@ pub async fn lessons(store: &mut Store<'_>, args: &V) -> Result<V> {
             return Err(fix(format!("Lesson {id} was written by the user. Add a new one instead of rewording it.")));
         }
     }
-    for lesson in add {
-        if let Some(same) = all.iter().find(|l| alike(l.body.s("text"), lesson.s("text")) > 0.8) {
-            return Err(fix(format!("Almost the same lesson exists: \"{}\".", same.body.s("text"))));
+    if !add.is_empty() && !all.is_empty() {
+        let proposed = add.iter().map(|l| l.s("text").to_owned()).collect::<Vec<_>>();
+        let duplicate = compare(move || {
+            proposed
+                .iter()
+                .find_map(|text| all.iter().find(|l| alike(l.body.s("text"), text) > 0.8))
+                .map(|l| l.body.s("text").to_owned())
+        })
+        .await?;
+        if let Some(text) = duplicate {
+            return Err(fix(format!("Almost the same lesson exists: \"{text}\".")));
         }
     }
     let mut ids = Vec::new();

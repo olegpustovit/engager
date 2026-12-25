@@ -78,7 +78,7 @@ dependencies = [
 [[package]]
 name = "mote-mcp"
 version = "0.2.0"
-source = "git+file:///home/snowbear/projects/work/mote-mcp-skills?rev=060b60f7f4a803eea485157f9a1419eab3bc06ce#060b60f7f4a803eea485157f9a1419eab3bc06ce"
+source = "git+file:///home/snowbear/projects/work/mote-mcp-skills?rev=564cb8341c1fa8797a8b61de1b6cf59d72c601f4#564cb8341c1fa8797a8b61de1b6cf59d72c601f4"
 dependencies = [
  "mote",
 ]

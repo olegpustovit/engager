@@ -45,7 +45,8 @@ fn page_headers(c: &mut Ctx) {
 
 fn take(r: &Req<'_>) -> Take {
     if (r.method, r.path) == ("POST", "/api/files") {
-        return Take::Stream(files::FILE_BYTES);
+        // The upload handler enforces the limit and can return a JSON error.
+        return Take::Stream(u64::MAX);
     }
     Take::Whole(match (r.method, r.path) {
         ("POST", "/api/import") => docs::IMPORT_BYTES,

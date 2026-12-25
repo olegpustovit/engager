@@ -11,8 +11,10 @@ use mote_auth::{Provider, Sessions};
 use mote_pg as pg;
 
 const SESSIONS: Sessions = Sessions::DEFAULT;
-const NEXT: &str = "__Host-engager-next";
-const CLEAR_NEXT: &str = "__Host-engager-next=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+const NEXT: [&str; 4] =
+    ["__Host-engager-next", "__Host-engager-next-2", "__Host-engager-next-3", "__Host-engager-next-4"];
+const COOKIE_OPTIONS: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";
+const COOKIE_CHUNK: usize = 3250;
 
 pub async fn owner(cookie: Option<&str>) -> Result<Option<i64>, pg::Error> {
     Ok(SESSIONS.user(cookie).await?.and_then(|id| id.parse().ok()).filter(|id| *id > 0))
@@ -70,7 +72,14 @@ pub async fn login(r: &Req<'_>, c: &mut Ctx) -> Reply {
     match app().signin.begin().await {
         Ok(begin) => {
             c.header("set-cookie", &begin.cookie);
-            c.header("set-cookie", &format!("{NEXT}={next}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600"));
+            // The full OAuth return URL can exceed one browser cookie.
+            for (i, name) in NEXT.iter().enumerate() {
+                let from = (i * COOKIE_CHUNK).min(next.len());
+                let to = ((i + 1) * COOKIE_CHUNK).min(next.len());
+                let part = &next[from..to];
+                let age = if part.is_empty() { 0 } else { 600 };
+                c.header("set-cookie", &format!("{name}={part}; {COOKIE_OPTIONS}; Max-Age={age}"));
+            }
             c.header("location", &begin.location);
             web::text(302, b"")
         }
@@ -80,7 +89,9 @@ pub async fn login(r: &Req<'_>, c: &mut Ctx) -> Reply {
 
 pub async fn callback(r: &Req<'_>, c: &mut Ctx) -> Reply {
     c.header("set-cookie", Provider::CLEAR_COOKIE);
-    c.header("set-cookie", CLEAR_NEXT);
+    for name in NEXT {
+        c.header("set-cookie", &format!("{name}=; {COOKIE_OPTIONS}; Max-Age=0"));
+    }
     let cookie = r.header("cookie");
     let who = match app().signin.finish(r.query, cookie).await {
         Ok(who) => who,
@@ -102,12 +113,15 @@ pub async fn callback(r: &Req<'_>, c: &mut Ctx) -> Reply {
     .await;
     match saved {
         Ok(session) => {
-            let next = cookie
-                .into_iter()
-                .flat_map(|s| s.split(';'))
-                .filter_map(|s| s.trim().split_once('='))
-                .find_map(|(name, value)| (name == NEXT).then_some(value))
-                .and_then(|encoded| web::decode(encoded, false));
+            let mut chunks = [""; NEXT.len()];
+            for (name, value) in cookie.into_iter().flat_map(|s| s.split(';')).filter_map(|s| s.trim().split_once('='))
+            {
+                if let Some(i) = NEXT.iter().position(|&n| n == name) {
+                    chunks[i] = value;
+                }
+            }
+            let encoded = chunks.concat();
+            let next = web::decode(&encoded, false);
             let next =
                 next.as_deref().filter(|p| mote_auth::oauth::OAuth::return_to(p).is_some() || local(p)).unwrap_or("/");
             c.header("set-cookie", &session);

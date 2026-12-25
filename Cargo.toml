@@ -16,7 +16,7 @@ mote-auth = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-auth",
 mote-files = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-files" }
 mote-tls = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote-tls" }
 
-mote-mcp = { git = "file:///home/snowbear/projects/work/mote-mcp-skills", rev = "060b60f7f4a803eea485157f9a1419eab3bc06ce" }
+mote-mcp = { git = "file:///home/snowbear/projects/work/mote-mcp-skills", rev = "564cb8341c1fa8797a8b61de1b6cf59d72c601f4" }
 
 [patch."file:///home/snowbear/projects/work/mote-mcp-skills"]
 mote = { path = "/home/snowbear/projects/work/mote-oauth/crates/mote" }

@@ -85,10 +85,21 @@ pub async fn upload(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
         Ok(file) => file,
         Err(e) => return disk_error(c, &e),
     };
-    let bytes = match file.copy(&mut c.upload).await {
-        Ok(bytes) => bytes as i64,
-        Err(e) => return disk_error(c, &e),
-    };
+    let mut bytes = 0;
+    loop {
+        let chunk = match c.upload.next().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(e) => return disk_error(c, &e),
+        };
+        bytes += chunk.len() as i64;
+        if bytes > FILE_BYTES as i64 {
+            return web::error(c, 413, "file_size", "A file can be at most 20 MB.");
+        }
+        if let Err(e) = file.write(chunk).await {
+            return disk_error(c, &e);
+        }
+    }
     let added = async {
         let mut db = pg::get().await?;
         let id = new_id(&mut db).await?;

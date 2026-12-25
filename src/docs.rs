@@ -5,7 +5,10 @@ use mote::{
     rt,
 };
 use mote_pg as pg;
-use std::{borrow::Cow, time::Duration};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 pub const DOCUMENT_BYTES: usize = 256 << 10;
 pub const IMPORT_BYTES: usize = 16 << 20;
@@ -236,23 +239,25 @@ pub async fn import(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
 }
 
 pub fn events(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
-    c.header("cache-control", "no-cache");
     c.header("x-accel-buffering", "no");
     let (out, mut changes) = (c.stream(), crate::FEED.with(pg::Feed::subscribe));
     let cookie = r.header("cookie").map(str::to_owned);
     let body = Body::Stream(Box::pin(async move {
         let mut seen = None;
         let mut line = Vec::with_capacity(32);
+        let pace = Duration::from_secs(25);
+        let mut last_output = Instant::now();
         loop {
-            let next = rt::timeout(Duration::from_secs(25), changes.next()).await;
+            let next = rt::timeout(pace.saturating_sub(last_output.elapsed()), changes.next()).await;
             if matches!(next, Ok(None)) || rt::draining() {
                 break;
             }
             if crate::account::owner(cookie.as_deref()).await.ok().flatten() != Some(owner) {
                 break;
             }
-            if next.is_err() {
+            if last_output.elapsed() >= pace {
                 out.send(b": keepalive\n\n").await?;
+                last_output = Instant::now();
             }
             let rev = async { revision(&mut *pg::get().await?, owner).await }.await;
             let Ok(rev) = rev else { continue };
@@ -263,6 +268,7 @@ pub fn events(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
                 j::num(&mut line, rev, 1);
                 line.extend_from_slice(b"\n\n");
                 out.send(&line).await?;
+                last_output = Instant::now();
             }
         }
         Ok(())

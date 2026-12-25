@@ -45,6 +45,10 @@ enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+async fn compare<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    Ok(mote::rt::blocking(f).await.map_err(pg::Error::from)?)
+}
+
 fn fix(message: impl Into<String>) -> Error {
     Error::Fix(message.into())
 }
