@@ -1,0 +1,255 @@
+[
+ {
+  "path": "targets/$DAY-x-01",
+  "t": "Great point! Familiarity is such an underrated feature in tooling. In my experiance, the best tools are the ones that get out of your way. What logging library does your team use?",
+  "f": "Great point! Familiarity is such an underrated feature in tooling. In my experience, the best tools are the ones that get out of your way. What logging library does your team use?",
+  "n": [
+   [
+    "experiance",
+    "experience",
+    "Spelling",
+    "Written with an e: experience"
+   ]
+  ]
+ },
+ {
+  "path": "targets/$DAY-x-02",
+  "t": "The restore part is so true. I run a set of small apps on one seperate server, and teh first restore I tested failed becuase the database role was missing. It took me a hour to see it. How often do you test your's?",
+  "f": "The restore part is so true. I run a set of small apps on one separate server, and the first restore I tested failed because the database role was missing. It took me an hour to see it. How often do you test yours?",
+  "n": [
+   [
+    "seperate",
+    "separate",
+    "Spelling",
+    "Written with an a in the middle"
+   ],
+   [
+    "teh",
+    "the",
+    "Spelling",
+    "Two letters changed places"
+   ],
+   [
+    "becuase",
+    "because",
+    "Spelling",
+    "Two letters changed places"
+   ],
+   [
+    "a",
+    "an",
+    "Grammar",
+    "“An” goes before the silent h in hour"
+   ],
+   [
+    "your's?",
+    "yours?",
+    "Punctuation",
+    "Yours never takes an apostrophe"
+   ]
+  ]
+ },
+ {
+  "path": "targets/$DAY-x-03",
+  "t": "Handling the half finished job is where most small queues fall over. I ended up storing a lease time with each job so another worker can take it after a crash. Did you go for leases or a heartbeat",
+  "f": "Handling the half-finished job is where most small queues fall over. I ended up storing a lease time with each job, so another worker can take it after a crash. Did you go for leases or a heartbeat?",
+  "n": [
+   [
+    "half finished",
+    "half-finished",
+    "Punctuation",
+    "One describing word, so it takes a hyphen"
+   ],
+   [
+    "job",
+    "job,",
+    "Punctuation",
+    "A new part of the sentence starts here"
+   ],
+   [
+    "heartbeat",
+    "heartbeat?",
+    "Punctuation",
+    "This is a question"
+   ]
+  ]
+ },
+ {
+  "path": "targets/$DAY-x-05",
+  "t": "البدء من السؤال الذي يطرحه الناس طريقة جيدة. انا افعل الشيء نفسه مع سجلاتي. ما السؤال الأكثر تكرارا عندكم؟",
+  "f": "البدء من السؤال الذي يطرحه الناس طريقة جيدة. أنا أفعل الشيء نفسه مع سجلاتي. ما السؤال الأكثر تكرارا عندكم؟",
+  "n": [
+   [
+    "انا",
+    "أنا",
+    "Spelling",
+    "الهمزة ناقصة"
+   ],
+   [
+    "افعل",
+    "أفعل",
+    "Spelling",
+    "الهمزة ناقصة"
+   ]
+  ]
+ },
+ {
+  "path": "targets/$DAY-x-06",
+  "t": "The \"really final\" at the end tells the whole story. Ours was a test name that decribed the bug in full, and it was still easier to find then the short ones. We kept it for two years, becuase nobody dared to rename it and nobody wanted to loose the joke. It is still there today.",
+  "f": "The \"really final\" at the end tells the whole story. Ours was a test name that described the bug in full, and it was still easier to find than the short ones. We kept it for two years, because nobody dared to rename it and nobody wanted to lose the joke. It is still there today.",
+  "n": [
+   [
+    "decribed",
+    "described",
+    "Spelling",
+    "An s is missing"
+   ],
+   [
+    "then",
+    "than",
+    "Word choice",
+    "“Than” compares, “then” is about time"
+   ],
+   [
+    "becuase",
+    "because",
+    "Spelling",
+    "Two letters changed places"
+   ],
+   [
+    "loose",
+    "lose",
+    "Word choice",
+    "“Lose” is the verb, “loose” means not tight"
+   ]
+  ]
+ },
+ {
+  "draft": {
+   "id": "p1",
+   "plat": "linkedin",
+   "by": "me",
+   "edited": true,
+   "created": "$DAYT09:12:00Z"
+  },
+  "t": "Last month I deleted our staging server.\n\nNobody noticed for eleven days.\n\nThat is not a joke, its a measurement. We payed for a second copy of everything, and the only thing it ever told us was wether the deploy script still worked.\n\nHere is what we do instead now:\n\n1. Every change runs against a copy of yesterdays data, for two minutes.\n2. Each release goes to one costumer first. They know about it, and they agreed too it.\n3. If a number moves more then five percent, the release goes back by it self.\n\nThe first week was scary. The second week was boring, wich is exactly what I wanted.\n\nI am not saying staging is always wrong. If you ship a medical device, please keep it. But ask when it last caught something, and write down the answer.\n\nFor us the answer was never.",
+  "f": "Last month I deleted our staging server.\n\nNobody noticed for eleven days.\n\nThat is not a joke, it's a measurement. We paid for a second copy of everything, and the only thing it ever told us was whether the deploy script still worked.\n\nHere is what we do instead now:\n\n1. Every change runs against a copy of yesterday's data, for two minutes.\n2. Each release goes to one customer first. They know about it, and they agreed to it.\n3. If a number moves more than five percent, the release goes back by itself.\n\nThe first week was scary. The second week was boring, which is exactly what I wanted.\n\nI am not saying staging is always wrong. If you ship a medical device, please keep it. But ask when it last caught something, and write down the answer.\n\nFor us the answer was never.",
+  "n": [
+   [
+    "its",
+    "it's",
+    "Punctuation",
+    "Short for “it is”"
+   ],
+   [
+    "payed",
+    "paid",
+    "Spelling",
+    "The past of pay is paid"
+   ],
+   [
+    "wether",
+    "whether",
+    "Spelling",
+    "An h is missing"
+   ],
+   [
+    "yesterdays",
+    "yesterday's",
+    "Punctuation",
+    "The data of yesterday"
+   ],
+   [
+    "costumer",
+    "customer",
+    "Spelling",
+    "A costumer makes costumes"
+   ],
+   [
+    "too",
+    "to",
+    "Word choice",
+    "“Too” means also or very much"
+   ],
+   [
+    "then",
+    "than",
+    "Word choice",
+    "“Than” compares, “then” is about time"
+   ],
+   [
+    "it self",
+    "itself",
+    "Spelling",
+    "One word"
+   ],
+   [
+    "wich",
+    "which",
+    "Spelling",
+    "An h is missing"
+   ]
+  ]
+ },
+ {
+  "draft": {
+   "id": "p2",
+   "plat": "x",
+   "by": "me",
+   "edited": true,
+   "created": "$DAYT08:40:00Z"
+  },
+  "t": "shipped the tiny log reader today 🎉 it reads wierd nginx logs and explains them in plain words. thanks @tomaszlind for the idea https://example.com/log-reader",
+  "f": "shipped the tiny log reader today 🎉 it reads weird nginx logs and explains them in plain words. thanks @tomaszlind for the idea https://example.com/log-reader",
+  "n": [
+   [
+    "wierd",
+    "weird",
+    "Spelling",
+    "The e comes first"
+   ]
+  ]
+ },
+ {
+  "draft": {
+   "id": "p3",
+   "plat": "linkedin",
+   "by": "me",
+   "edited": true,
+   "created": "$DAYT08:10:00Z"
+  },
+  "t": "Wir haben heute unsere Backups zum ersten mal wirklich getestet. Das Ergebniss war ernüchternd: Zwei von fünf ließen sich nicht zurückspielen.\n\nSeit dem prüfen wir jeden Montag eines davon.",
+  "f": "Wir haben heute unsere Backups zum ersten Mal wirklich getestet. Das Ergebnis war ernüchternd: Zwei von fünf ließen sich nicht zurückspielen.\n\nSeitdem prüfen wir jeden Montag eines davon.",
+  "n": [
+   [
+    "mal",
+    "Mal",
+    "Spelling",
+    "Hier ein Nomen, also groß"
+   ],
+   [
+    "Ergebniss",
+    "Ergebnis",
+    "Spelling",
+    "Mit nur einem s am Ende"
+   ],
+   [
+    "Seit dem",
+    "Seitdem",
+    "Spelling",
+    "Hier ein Wort"
+   ]
+  ]
+ },
+ {
+  "draft": {
+   "id": "p4",
+   "plat": "x",
+   "by": "claude-code",
+   "edited": false,
+   "note": "From your notes about restores.",
+   "created": "$DAYT07:30:00Z"
+  },
+  "t": "A backup you have never restored is a guess. We restore one database every Monday and write down how long it took."
+ }
+]

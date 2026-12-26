@@ -58,23 +58,23 @@ try {
   assert((await h.state()).files.length >= 1, 'file should be uploaded to /api/files');
 
   await h.ai({ delayMs: 250, mode: 'auto', status: 200 });
-  await p.click('text=Proofread');
+  await p.click('#pf [data-a=pfrun]');
   await w(p, 100);
-  assert((await p.locator('#tools').innerText()).includes('Proofreading'));
-  await w(p, 500);
-  const toolsText = await p.locator('#tools').innerText();
-  assert(toolsText.includes('2 fixes'), 'expected 2 fixes, got: ' + toolsText);
+  assert((await p.locator('#pf').innerText()).includes('Proofreading'));
+  await p.waitForSelector('#pfn', { timeout: 5000 });
+  const pfText = await p.locator('#pfn').innerText();
+  assert(pfText.includes('2 fixes'), 'expected 2 fixes, got: ' + pfText);
+  await w(p, 200);
   d = Object.values(await DB()).find((x) => x.by === 'me');
   assert.equal(d.text, text.replace('conectors', 'connectors').replace('a afternoon', 'an afternoon'));
 
-  await p.click('[data-a=dundo]');
+  await p.click('[data-a=pfall]');
   await w(p, 300);
   assert.equal(await p.inputValue('#post'), text);
 
-  await p.click('text=Proofread');
-  await w(p, 600);
-  await p.click('#marks');
-  await w(p, 200);
+  await p.click('[data-a=pfredo]');
+  await p.waitForSelector('#pfn', { timeout: 5000 });
+  assert.equal(await p.locator('#mir .fx').count(), 2);
   assert(await p.locator('#post').isVisible());
 
   await p.click('text=Ask for a change');

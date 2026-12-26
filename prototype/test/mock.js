@@ -11,4 +11,4 @@
  const have={db:{doc,collection:col},...(boot.keep&&!boot.quiet?{}:{sample,assets,downloads:{save:async()=>{}}})};
  window.claude={use:async n=>window.__none?.includes(n)?null:have[n]||null};
  /* links to the real sites open a local page instead: the people in the fixture do not exist */
- if(boot.keep&&!boot.quiet)addEventListener('click',e=>{const a=e.target.closest?.('a[target=_blank]');if(a&&!a.pathname.startsWith('/site'))a.href='/site?u='+encodeURIComponent(a.href)},true)})();
+ if(boot.keep&&!boot.quiet)addEventListener('click',e=>{const a=e.target.closest?.('a[target=_blank]');if(a&&/(^|\.)(x|linkedin)\.com$/.test(a.hostname))a.href=(boot.site||'/site')+'?u='+encodeURIComponent(a.href)},true)})();

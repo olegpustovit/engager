@@ -25,8 +25,8 @@ for (const name of ["mona-sans-latin.woff2", "mona-sans-latin-ext.woff2"]) {
   fontMap["/fonts/" + name] = "/assets/" + outName;
 }
 
-// 2. Rewrite font URLs in CSS, minify via Bun.build, and hash into dist/assets/
-let cssRaw = readText("app.css");
+// 2. Concatenate CSS in load order, rewrite font URLs, minify via Bun.build, and hash into dist/assets/
+let cssRaw = ["app.css", "layout.css", "proof.css", "real.css"].map((f) => readText(f)).join("\n");
 for (const [from, to] of Object.entries(fontMap)) {
   cssRaw = cssRaw.replaceAll(from, to);
 }
@@ -55,6 +55,8 @@ const jsOrder = [
   "data.js",
   "app.js",
   "drafts.js",
+  "ai.js",
+  "proof.js",
   "start.js",
 ];
 const transpiler = new Bun.Transpiler({ loader: "js", minifyWhitespace: true });
@@ -68,7 +70,10 @@ writeFileSync(new URL(jsName, assets), jsMin);
 
 // 4. Write index.html pointing at the hashed CSS and JS assets (no inline scripts)
 let html = readText("index.html");
-html = html.replace('href="/app.css"', 'href="/assets/' + cssName + '"');
+html = html.replace(
+  /<link rel="stylesheet" href="\/app\.css">[\s\S]*?<link rel="stylesheet" href="\/real\.css">/,
+  '<link rel="stylesheet" href="/assets/' + cssName + '">',
+);
 html = html.replace(
   /<script src="\/claude\.js"><\/script>[\s\S]*?<script src="\/start\.js"><\/script>/,
   '<script src="/assets/' + jsName + '"></script>',

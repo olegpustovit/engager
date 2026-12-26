@@ -15,6 +15,10 @@ const tests = [
   'undo.mjs',
   'adapter.mjs',
   'layout.mjs',
+  'anchor.mjs',
+  'caret.mjs',
+  'fit.mjs',
+  'proof.mjs',
   'parity.mjs',
   'motion.mjs',
 ];

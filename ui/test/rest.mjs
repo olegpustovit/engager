@@ -45,7 +45,8 @@ try {
   assert.equal((await D('posts/x-9100000000000000001')).kind, 'reply');
 
   // Flower tooltip on hover
-  await p.mouse.move(60, 90);
+  const flBox = await p.locator('#flower').boundingBox();
+  await p.mouse.move(flBox.x + flBox.width * 0.35, flBox.y + flBox.height * 0.5);
   await w(p, 150);
   assert((await p.locator('#tip').innerText()).length > 0, 'flower tooltip should appear');
 

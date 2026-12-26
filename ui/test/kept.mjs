@@ -178,7 +178,7 @@ const T = {
     await write(p, 'New words.');
     assert.match(await row(p, 'Mira').innerText(), /edited/i);
     assert.match(await row(p, 'Mira').innerText(), /copied/i);
-    assert.match(await says(p), /copied another text/);
+    assert.match(await says(p), /copied an earlier text/);
     await again(p);
     assert.match(await row(p, 'Mira').innerText(), /copied.*edited/i);
     await copy(p);
@@ -226,7 +226,9 @@ const T = {
       await p.keyboard.type(' x');
       await w(p, ms);
       await p.keyboard.press('Tab');
-      assert.equal(await p.evaluate(() => document.activeElement.textContent), 'Sounds like AI', W + ' ' + ms);
+      assert.match(await p.evaluate(() => document.activeElement.textContent), /^Proofread/, W + ' ' + ms);
+      await p.keyboard.press('Tab');
+      assert.equal(await p.evaluate(() => document.activeElement.id), 'ask', W + ' ' + ms);
       await p.context().close();
     }
   },
@@ -246,7 +248,7 @@ const T = {
     assert(!x.cut || x.f === 0, 'Changes ' + JSON.stringify(x));
     await p.click('#cmp');
     await w(p, 400);
-    assert((await tall()).f > 0);
+    assert.equal((await tall()).f, 0, 'the reasons wait until they are wanted');
     await p.click('#done');
     await w(p, 700);
     await to(p, 'Elena');

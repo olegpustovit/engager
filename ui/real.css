@@ -1,0 +1,30 @@
+/* Mona Sans variable font (wdth+wght), self-hosted latin and latin-ext subsets */
+@font-face{font-family:"Mona Sans";font-style:normal;font-weight:200 900;font-stretch:75% 125%;font-display:swap;src:url("/fonts/mona-sans-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Mona Sans";font-style:normal;font-weight:200 900;font-stretch:75% 125%;font-display:swap;src:url("/fonts/mona-sans-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+/* sign-in screen (loaded after layout.css so body.auth wins over body:not([data-mode=fin])) */
+#auth{position:fixed;inset:0;z-index:25;background:radial-gradient(90vmax 70vmax at 78% 108%,var(--sky2),transparent 70%) var(--sky);display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:0 32px 14vh;text-align:center}
+#auth .btn{text-decoration:none}
+body:has(#auth:not([hidden])) #flower{z-index:26}
+body.auth #flower,body.auth:not([data-mode=fin]) #flower{z-index:26;left:calc(50vw - min(27vh,240px));top:12vh;width:min(54vh,480px);height:min(54vh,480px);pointer-events:none}
+body.auth #count,body.auth:not([data-mode=fin]) #count,body.auth #nav,body.auth #queue,body.auth #veil,body.auth #save,body.auth #toast,body.auth #tip{visibility:hidden;pointer-events:none}
+@media(max-width:860px){body.auth #flower,body.auth:not([data-mode=fin]) #flower{left:calc(50vw - min(43vw,190px));top:15vh;width:min(86vw,380px);height:min(86vw,380px)}}
+
+/* password field show/hide toggle for real API key input */
+.kinw{position:relative;margin-top:6px}
+.kinw #kin{margin-top:0;padding-right:64px}
+.kshow{position:absolute;right:6px;top:50%;translate:0 -50%;height:36px;padding:0 12px;border-radius:12px;color:var(--mut);font-size:14px;font-weight:500}
+.kshow:hover{color:var(--ink)}
+.kconf{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;font-size:17px}
+.kconf p{margin-right:auto}
+
+/* connections section at the end of Guide */
+.conn{margin-top:56px}
+.conn h2{font-size:30px;margin-bottom:12px}
+.conn .crow{display:grid;grid-template-columns:200px minmax(0,1fr);gap:8px 32px;padding:18px 0;border-top:1.5px solid var(--faint);align-items:start}
+.conn .crow>b{font-weight:620;font-size:16px;padding-top:8px}
+.conn .cval{display:flex;flex-direction:column;gap:10px;min-width:0}
+.conn .cline{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 18px}
+.conn code{font:400 14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere;color:var(--ink)}
+.conn .citem{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;min-height:40px}
+@media(max-width:860px){.conn .crow{grid-template-columns:minmax(0,1fr)}.conn .crow>b{padding-top:0}}

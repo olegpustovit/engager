@@ -1,0 +1,6 @@
+/* Screenshots of Replies at every size: node layouts.mjs [name] */
+import {open,end,shot} from './test.mjs';
+const who=process.argv[2]?[process.argv[2]]:['Mira','Elena'];
+for(const[W,H]of[[1440,736],[1280,720],[1920,1080],[2560,1300],[860,900],[390,844]]){const p=await open({w:W,h:H,touch:W<861,dark:!!process.env.DARK});for(const n of who){await p.evaluate(n=>go([...T].find(([,t])=>t.name.startsWith(n))[0],1),n);await p.waitForTimeout(700);await shot(p,'A-'+W+'-'+n+(process.env.DARK?'-dark':''));
+ console.log(W,n,JSON.stringify(await p.evaluate(()=>{const b=s=>{const r=document.querySelector(s).getBoundingClientRect();return[r.left,r.top,r.right,r.bottom].map(Math.round)},r=document.querySelector('#reply'),x=getComputedStyle(r);const m=document.createElement('div');m.style.cssText='position:absolute;visibility:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font:'+x.font+';width:'+(r.clientWidth-parseFloat(x.paddingLeft)*2)+'px';m.textContent=r.value;document.body.append(m);const used=m.offsetHeight;m.remove();return{queue:b('#queue'),name:b('.who h2'),card:b('.talk .sheet'),nav:b('#nav'),acts:b('.talk .gel'),editor:r.clientHeight,text:used,size:x.fontSize}})))}await p.context().close()}
+await end();

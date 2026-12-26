@@ -116,11 +116,41 @@ function deepMerge(a: any, b: any): any {
   for (const k of Object.keys(b)) {
     const v = b[k];
     out[k] =
-      v && typeof v === "object" && !Array.isArray(v)
+      k !== "proof" && v && typeof v === "object" && !Array.isArray(v)
         ? deepMerge(out[k] || {}, v)
         : v;
   }
   return out;
+}
+
+const PROOF_KINDS = new Set(["spelling", "grammar", "punctuation", "word_choice"]);
+
+function validateProof(proof: any): string | null {
+  if (proof === null || proof === undefined) return null;
+  if (typeof proof !== "object" || Array.isArray(proof)) return "proof must be an object or null.";
+  if (!Array.isArray(proof.fixes) || proof.fixes.length > 200) return "Invalid proof.fixes.";
+  if (!Array.isArray(proof.kept) || proof.kept.length > 200) return "Invalid proof.kept.";
+  if (typeof proof.at !== "string" || !proof.at || proof.at.length > 2000) return "Invalid proof.at.";
+  for (const f of proof.fixes) {
+    if (!f || typeof f !== "object" || Array.isArray(f)) return "Invalid proof fix.";
+    if (!Number.isInteger(f.at) || f.at < 0) return "Invalid proof fix offset.";
+    if (typeof f.was !== "string" || f.was.length > 2000) return "Invalid proof fix was.";
+    if (typeof f.now !== "string" || f.now.length > 2000) return "Invalid proof fix now.";
+    if (typeof f.why !== "string" || f.why.length > 2000) return "Invalid proof fix why.";
+    if (!PROOF_KINDS.has(f.kind)) return "Invalid proof fix kind.";
+  }
+  for (const kp of proof.kept) {
+    if (!Array.isArray(kp) || kp.length !== 2) return "Invalid proof kept entry.";
+    if (typeof kp[0] !== "string" || kp[0].length > 2000 || typeof kp[1] !== "string" || kp[1].length > 2000) {
+      return "Invalid proof kept strings.";
+    }
+  }
+  return null;
+}
+
+function chosenText(kind: string, body: any): string {
+  if (!body) return "";
+  return kind === "targets" ? String(body.reply ?? body.draft ?? "") : String(body.text ?? "");
 }
 
 function findSeedPath(): string | null {
@@ -163,8 +193,11 @@ interface State {
     status: number;
     error: string;
     message: string;
-    mode: "auto" | "fixed";
+    keyStatus: number;
+    keyError: string;
+    mode: "auto" | "fixed" | "map";
     fixedText: string;
+    answers: Record<string, { text?: string; lines?: string[]; notes?: any[] }>;
     prompts: string[];
   };
   failQueue: Array<{ match: string; status: number; error: string; message?: string; drop?: boolean }>;
@@ -233,8 +266,11 @@ function resetState(opts: {
       status: 200,
       error: "",
       message: "",
+      keyStatus: 200,
+      keyError: "",
       mode: "auto",
       fixedText: "",
+      answers: {},
       prompts: [],
     },
     failQueue: [],
@@ -325,10 +361,14 @@ function validateDocBody(kind: string, body: any, patchOnly?: any): string | nul
     const checkUrl = !patchOnly || patchOnly.url !== undefined;
     const checkReplyUrl = !patchOnly || patchOnly.replyUrl !== undefined;
     if ((checkUrl && !validateUrlField(body.url)) || (checkReplyUrl && !validateUrlField(body.replyUrl))) return "Invalid URL.";
+    const pErr = validateProof(body.proof);
+    if (pErr) return pErr;
   } else if (kind === "drafts") {
     if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
     if (body.status && !["draft", "posted"].includes(body.status)) return "Invalid status.";
     if (!validateUrlField(body.url)) return "Invalid URL.";
+    const pErr = validateProof(body.proof);
+    if (pErr) return pErr;
   } else if (kind === "posts") {
     if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
     if (body.kind && !["post", "reply"].includes(body.kind)) return "Invalid post kind.";
@@ -347,16 +387,27 @@ function nextFail(path: string, method: string) {
 }
 
 function autoAiAnswer(prompt: string): string {
-  if (prompt.includes("Return JSON only: {\"lines\":[...]")) {
+  if (prompt.includes('Return JSON only: {"lines":[...]')) {
     const raw = prompt.slice(prompt.lastIndexOf("\n\n") + 2);
     const lines: string[] = JSON.parse(raw);
-    const fixed = lines.map((l) =>
-      l
-        .replace(/\bconectors\b/g, "connectors")
-        .replace(/\ba afternoon\b/g, "an afternoon")
-        .replace(/\ba eror\b/g, "an error"),
-    );
-    return JSON.stringify({ lines: fixed });
+    const joined = lines.join("\n");
+    if (state.aiConfig.mode === "map") {
+      const hit = state.aiConfig.answers[joined];
+      if (hit) {
+        const outLines = hit.lines ?? (hit.text != null ? hit.text.split("\n") : lines);
+        return JSON.stringify({ lines: outLines, notes: hit.notes || [] });
+      }
+      return JSON.stringify({ lines, notes: [] });
+    }
+    const notes: any[] = [];
+    const fixed = lines.map((l) => {
+      let s = l;
+      if (/\bconectors\b/.test(s)) { s = s.replace(/\bconectors\b/g, "connectors"); notes.push({ was: "conectors", now: "connectors", kind: "spelling", why: "Double n in connectors." }); }
+      if (/\ba afternoon\b/.test(s)) { s = s.replace(/\ba afternoon\b/g, "an afternoon"); notes.push({ was: "a afternoon", now: "an afternoon", kind: "grammar", why: "Use an before a vowel sound." }); }
+      if (/\ba eror\b/.test(s)) { s = s.replace(/\ba eror\b/g, "an error"); notes.push({ was: "a eror", now: "an error", kind: "spelling", why: "Use an and double r." }); }
+      return s;
+    });
+    return JSON.stringify({ lines: fixed, notes });
   }
   return JSON.stringify({ text: "I replaced three connectors with one server.\n\nWould do it again." });
 }
@@ -378,7 +429,7 @@ function serveStatic(pathname: string): Response {
     !pathname.endsWith("/") &&
     (serveDist
       ? pathname.startsWith("/assets/")
-      : /^\/(app\.css|claude\.js|bloom\.js|motion\.js|data\.js|app\.js|drafts\.js|start\.js|fonts\/[^/]+\.woff2)$/.test(pathname))
+      : /^\/(app\.css|layout\.css|proof\.css|real\.css|claude\.js|bloom\.js|motion\.js|data\.js|app\.js|drafts\.js|ai\.js|proof\.js|start\.js|fonts\/[^/]+\.woff2)$/.test(pathname))
   ) {
     const ext = extname(target);
     const bytes = readFileSync(target);
@@ -461,10 +512,16 @@ const server = Bun.serve({
             state.gone.set(`${kind}/${id}`, state.rev);
           } else {
             state.gone.delete(`${kind}/${id}`);
+            const patchBody = op.op === "patch" ? { ...op.body } : op.body;
+            if (op.op === "patch" && !Object.prototype.hasOwnProperty.call(patchBody, "proof")) {
+              if ((kind === "targets" && (patchBody.reply !== undefined || patchBody.draft !== undefined)) || (kind === "drafts" && patchBody.text !== undefined)) {
+                patchBody.proof = null;
+              }
+            }
             const next =
               op.op === "patch"
-                ? deepMerge(state.docs[kind].get(id)?.body || {}, op.body)
-                : clone(op.body);
+                ? jsonbNorm(deepMerge(state.docs[kind].get(id)?.body || {}, patchBody))
+                : clone(patchBody);
             state.docs[kind].set(id, { body: next, rev: state.rev });
           }
         }
@@ -666,12 +723,47 @@ const server = Bun.serve({
         if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
           return errResp(400, "invalid_body", "Patch must be a JSON object.");
         }
-        const merged = jsonbNorm(deepMerge(existing.body, patch));
-        const bodyErr = validateDocBody(kind, merged, patch);
+        const hasProofBase = Object.prototype.hasOwnProperty.call(patch, "proof_base");
+        const proofBase = patch.proof_base;
+        if (hasProofBase) delete patch.proof_base;
+        const previewMerged = jsonbNorm(deepMerge(existing.body, patch));
+        const bodyErr = validateDocBody(kind, previewMerged, patch);
         if (bodyErr) return errResp(400, "invalid_body", bodyErr);
         if (state.writeDelayMs > 0) await new Promise((r) => setTimeout(r, state.writeDelayMs));
+
+        // Re-read current stored doc after delay to model real DB row-lock check
+        const latest = state.docs[kind].get(id);
+        if (!latest) return errResp(404, "not_found", "Document not found.");
+        const finalBody = jsonbNorm(deepMerge(latest.body, patch));
+        const storedText = chosenText(kind, latest.body);
+        const sentText = chosenText(kind, finalBody);
+        const oldProofAt = latest.body.proof?.at ?? null;
+        const newProofAt = patch.proof && typeof patch.proof === "object" ? patch.proof.at ?? null : null;
+        const hasNewProofAt = (kind === "targets" || kind === "drafts") && patch.proof != null && newProofAt !== oldProofAt;
+
+        // Idempotent replay (keepalive + resend on load): identical text & proof answers 200 without bumping rev
+        if (
+          (kind === "targets" || kind === "drafts") &&
+          hasProofBase &&
+          storedText === sentText &&
+          JSON.stringify(latest.body.proof ?? null) === JSON.stringify(finalBody.proof ?? null)
+        ) {
+          return json({ rev: state.rev });
+        }
+
+        if (hasNewProofAt) {
+          if (!hasProofBase || typeof proofBase !== "string") {
+            return errResp(400, "invalid_body", "proof_base is required with a new proof.at.");
+          }
+          if (Buffer.byteLength(proofBase) > MAX_DOC_BYTES) {
+            return errResp(400, "invalid_body", "proof_base exceeds limit.");
+          }
+          if (proofBase !== storedText) {
+            return json({ error: "proof_conflict" }, 409);
+          }
+        }
         state.rev++;
-        state.docs[kind].set(id, { body: merged, rev: state.rev });
+        state.docs[kind].set(id, { body: finalBody, rev: state.rev });
         broadcastRev(state.rev);
         return json({ rev: state.rev });
       }
@@ -762,21 +854,36 @@ const server = Bun.serve({
         }
         // Change model only on an existing key
         if (body.model && !body.provider && !body.key) {
-          if (!state.ai) return errResp(409, "no_key", "Add an AI key first.");
+          if (!state.ai) return json({ error: "no_key" }, 409);
           if (typeof body.model !== "string" || !body.model.trim()) {
-            return errResp(400, "invalid_model", "Choose a model.");
+            return json({ error: "provider" }, 502);
           }
           state.ai = { ...state.ai, model: body.model.trim() };
-          return json({ model: state.ai.model });
+          return json({ model: state.ai.model, models: PROVIDERS[state.ai.provider] || [state.ai.model] });
+        }
+        if (state.aiConfig.delayMs > 0) {
+          await new Promise((r) => setTimeout(r, Math.min(state.aiConfig.delayMs, 200)));
+        }
+        if (state.aiConfig.keyStatus && state.aiConfig.keyStatus !== 200) {
+          return json({ error: state.aiConfig.keyError || "provider" }, state.aiConfig.keyStatus);
         }
         if (!PROVIDERS[body.provider]) {
-          return errResp(400, "invalid_provider", "Choose Anthropic, OpenAI, or OpenRouter.");
+          return json({ error: "bad_key" }, 422);
         }
         if (!body.key || typeof body.key !== "string" || body.key.trim().length < 4) {
-          return errResp(400, "invalid_key", "Enter a valid API key.");
+          return json({ error: "bad_key" }, 422);
         }
         if (body.key.includes("bad-key")) {
-          return errResp(400, "invalid_key", "That API key was rejected by the provider.");
+          return json({ error: "bad_key" }, 422);
+        }
+        if (body.key.includes("no-credit")) {
+          return json({ error: "no_credit" }, 402);
+        }
+        if (body.key.includes("rate-limit")) {
+          return json({ error: "rate_limited" }, 429);
+        }
+        if (body.key.includes("unreachable")) {
+          return json({ error: "unreachable" }, 503);
         }
         const models = PROVIDERS[body.provider];
         const model =
@@ -795,14 +902,14 @@ const server = Bun.serve({
     }
 
     if (method === "GET" && path === "/api/ai/models") {
-      if (!state.ai) return errResp(409, "no_key", "Add an AI key in Guide first.");
-      return json(PROVIDERS[state.ai.provider] || []);
+      if (!state.ai) return json({ error: "no_key" }, 409);
+      return json({ models: PROVIDERS[state.ai.provider] || [] });
     }
 
     // POST /api/ai
     if (method === "POST" && path === "/api/ai") {
       if (!state.ai) {
-        return errResp(409, "no_key", "Add an AI key in Guide to use this.");
+        return json({ error: "no_key" }, 409);
       }
       const rawText = await req.text();
       if (Buffer.byteLength(rawText) > MAX_AI_PROMPT_BYTES) {
@@ -824,11 +931,7 @@ const server = Bun.serve({
         if (req.signal.aborted) return new Response(null, { status: 499 });
       }
       if (state.aiConfig.status !== 200) {
-        return errResp(
-          state.aiConfig.status,
-          state.aiConfig.error || "provider",
-          state.aiConfig.message || "The AI provider returned an error.",
-        );
+        return json({ error: state.aiConfig.error || "provider" }, state.aiConfig.status);
       }
       const text =
         state.aiConfig.mode === "fixed" ? state.aiConfig.fixedText : autoAiAnswer(prompt);

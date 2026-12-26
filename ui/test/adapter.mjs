@@ -161,27 +161,45 @@ try {
   await pOff.context().close();
   console.log('adapter 5 (offline save and retry) ok');
 
-  // 6. Error code mapping on /api/ai (429 rate_limited, 409 no_key -> not_granted, abort -> cancelled)
+  // 6. Error code mapping on /api/ai (429 rate_limited, 422 bad_key, 402 no_credit, 503 unreachable, 409 no_key, abort -> cancelled)
   await h.reset({ ops: draftSeed, ai: AI });
   const pAi = await h.open({ wait: '.write', hash: '#drafts', allowConsoleError: true });
   await w(pAi, 300);
-  await h.ai({ delayMs: 20, status: 429, error: 'rate_limited', message: 'Too many requests.' });
-  await pAi.click('text=Proofread');
+  await h.ai({ delayMs: 20, status: 429, error: 'rate_limited' });
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 300);
-  assert.equal(await pAi.locator('#toast').innerText(), 'Too many requests. Try again in a minute.');
+  assert.match(await pAi.locator('#toast').innerText(), /Too many requests at Anthropic/);
+
+  await h.ai({ delayMs: 20, status: 503, error: 'unreachable' });
+  await pAi.click('#pf [data-a=pfrun]');
+  await w(pAi, 300);
+  assert.match(await pAi.locator('#toast').innerText(), /Anthropic cannot be reached/);
 
   await h.ai({ delayMs: 800, status: 200 });
-  await pAi.click('text=Proofread');
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 150);
-  await pAi.click('[data-a=dstop]');
+  await pAi.click('[data-a=pfstop]');
   await w(pAi, 200);
   assert.equal(await pAi.inputValue('#post'), 'It was a eror here.\n\nSecond line.');
 
-  await h.ai({ delayMs: 20, status: 409, error: 'no_key', message: 'No key.' });
-  await pAi.click('text=Proofread');
+  await h.ai({ delayMs: 20, status: 402, error: 'no_credit' });
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 300);
-  assert.equal(await pAi.locator('#toast').innerText(), 'Add an AI key in Guide to use this.');
-  assert(!(await pAi.locator('[data-a=dproof]').isVisible()), 'Proofread button should hide when not_granted');
+  assert.match(await pAi.locator('.ks').innerText(), /no credit left/);
+  await pAi.click('[data-a=kclose]');
+
+  await h.ai({ delayMs: 20, status: 422, error: 'bad_key' });
+  await pAi.click('#pf [data-a=pfrun]');
+  await w(pAi, 300);
+  assert.match(await pAi.locator('.ks').innerText(), /does not accept your key any more/);
+  await pAi.click('[data-a=kclose]');
+  assert((await h.state()).ai, 'stored key must stay stored on bad_key/no_credit errors');
+
+  await h.ai({ delayMs: 20, status: 409, error: 'no_key' });
+  await pAi.click('#pf [data-a=pfrun]');
+  await w(pAi, 300);
+  assert.match(await pAi.locator('.ks').innerText(), /Proofread needs an AI key/);
+  await pAi.click('[data-a=kclose]');
   await pAi.context().close();
   console.log('adapter 6 (AI error code mapping) ok');
 
@@ -305,37 +323,61 @@ try {
   assert((await pConn.locator('#conn').innerText()).includes('No agents connected.'));
   assert.equal((await h.state()).connections.length, 0);
 
-  // AI key form has ONLY provider, key, Save (no model text input)
-  assert.equal(await pConn.locator('.aiform input[name=model]').count(), 0, 'model input should not be in add-key form');
+  // Guide has #kguide Proofread key section (no duplicate AI key row in #conn)
+  assert.equal(await pConn.locator('#conn .aiform').count(), 0, 'AI key form moved to #kguide');
+  assert.equal(await pConn.locator('#kguide #kin').getAttribute('type'), 'password');
 
-  // Invalid AI key shows error
-  await pConn.fill('.aiform input[name=key]', 'sk-bad-key-1234');
-  await pConn.click('.aiform button[type=submit]');
-  await w(pConn, 300);
-  assert((await pConn.locator('#aierr').innerText()).includes('rejected'));
+  // Show/Hide password toggle works
+  await pConn.click('[data-a=kshow]');
+  assert.equal(await pConn.locator('#kguide #kin').getAttribute('type'), 'text');
+  await pConn.click('[data-a=kshow]');
+  assert.equal(await pConn.locator('#kguide #kin').getAttribute('type'), 'password');
 
-  // Valid AI key saves without model -> server picks default & returns model list -> quiet select updates model via PUT {model}
-  await pConn.fill('.aiform input[name=key]', 'sk-ant-valid-key-4321');
-  await pConn.click('.aiform button[type=submit]');
+  // Invalid AI key shows bad_key error and clears #kin
+  await pConn.fill('#kguide #kin', 'sk-ant-bad-key-1234');
+  await pConn.click('#kguide #kgo');
+  await w(pConn, 350);
+  assert.match(await pConn.locator('#kguide #kmsg').innerText(), /does not accept this key/);
+  assert.equal(await pConn.inputValue('#kguide #kin'), '', 'key field must be cleared after failed answer');
+
+  // Valid AI key saves without model -> server picks default & returns model list -> select updates model via PUT {model}
+  await pConn.fill('#kguide #kin', 'sk-ant-valid-key-4321');
+  await pConn.click('#kguide #kgo');
   await w(pConn, 450);
-  assert((await pConn.locator('#conn').innerText()).includes('••••4321'));
-  assert.equal(await pConn.locator('#conn select.msel').inputValue(), 'claude-sonnet-5-6');
-  await pConn.selectOption('#conn select.msel', 'claude-opus-5-6');
+  assert.match(await pConn.locator('#ksaved').innerText(), /Anthropic key ending in 4321/);
+  assert.equal(await pConn.locator('#kguide select[data-i=kmodel]').inputValue(), 'claude-sonnet-5-6');
+  await pConn.selectOption('#kguide select[data-i=kmodel]', 'claude-opus-5-6');
   await w(pConn, 300);
   assert.equal((await h.state()).ai.model, 'claude-opus-5-6', 'PUT /api/ai/key {model} should update model');
   await pConn.click('[data-v=drafts]');
   await w(pConn, 300);
-  assert(await pConn.locator('[data-a=dproof]').isVisible(), 'Proofread should appear after saving AI key');
+  assert(await pConn.locator('[data-a=dask]').isVisible(), 'Ask for a change should appear after saving AI key');
 
-  // Remove AI key hides Proofread in Drafts
+  // Replace with invalid key keeps old key intact
   await pConn.click('[data-v=guide]');
   await w(pConn, 400);
-  await pConn.click('[data-a=airem]');
+  await pConn.click('[data-a=kswap]');
+  await pConn.fill('#kguide #kin', 'sk-ant-bad-key-9999');
+  await pConn.click('#kguide #kgo');
+  await w(pConn, 350);
+  assert.equal((await h.state()).ai.hint, '4321', 'failed replace must keep existing key');
+  await pConn.click('[data-a=kkeep]');
+  await w(pConn, 200);
+  assert.match(await pConn.locator('#ksaved').innerText(), /4321/);
+
+  // Remove AI key asks in place first ("Remove this key?"), Keep cancels, Remove deletes without Undo
+  await pConn.click('[data-a=kdrop]');
+  assert.match(await pConn.locator('#kconf').innerText(), /Remove this key?/);
+  await pConn.click('[data-a=kdropno]');
+  assert.match(await pConn.locator('#ksaved').innerText(), /4321/);
+  await pConn.click('[data-a=kdrop]');
+  await pConn.click('[data-a=kdropgo]');
   await w(pConn, 300);
-  assert(await pConn.locator('.aiform').isVisible());
+  assert(await pConn.locator('#kguide #kin').isVisible());
+  assert.equal((await h.state()).ai, null);
   await pConn.click('[data-v=drafts]');
   await w(pConn, 300);
-  assert(!(await pConn.locator('[data-a=dproof]').isVisible()), 'Proofread should hide after removing AI key');
+  assert(!(await pConn.locator('[data-a=dask]').isVisible()), 'Ask for a change should hide after removing AI key');
 
   // Import prototype export JSON
   await pConn.click('[data-v=guide]');

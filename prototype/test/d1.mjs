@@ -2,7 +2,7 @@
 import {open,shot,end} from './test.mjs';import assert from 'assert';
 const w=(p,ms)=>p.waitForTimeout(ms),DB=p=>p.evaluate(()=>Object.fromEntries([...__D].filter(([k])=>k.startsWith('drafts/'))));
 const seed=[{path:'drafts/a1',body:{plat:'x',text:'I keep build machines on Linux, macOS and Windows.\n\nSettings kept drifting between all my projects, so I wrote shelfmark, a settings keeper with a little status page.',status:'draft',media:[],by:'agent',note:'Opening for a sample post, any day of the week. Goes with a short example video.',created:'2026-12-24T10:00:00Z',updated:'2026-12-24T10:00:00Z'}},{path:'drafts/a2',body:{plat:'linkedin',text:'The ready-made templates didn’t suit my team.\n\nWriting your own report page takes an afternoon, and here’s when to bother with it.',status:'draft',media:[],by:'agent',note:'',created:'2026-12-24T09:00:00Z',updated:'2026-12-24T09:00:00Z'}}];
-let p=await open({wait:'.talk',ops:seed});await w(p,300);await p.click('[data-v=drafts]');await w(p,1200);await shot(p,'d1');
+let p=await open({wait:'.talk',ops:seed,key:1});await w(p,300);await p.click('[data-v=drafts]');await w(p,1200);await shot(p,'d1');
 await p.click('#dl .new');await w(p,500);await shot(p,'d2');
 const text='I replaced three conectors with one server.\n\nIt took a afternoon.\n\n\n- mail\n- calendar\n\nWould do it again.';
 await p.keyboard.insertText(text);await w(p,900);let d=Object.values(await DB(p)).find(x=>x.by==='me');assert.equal(d.text,text);assert.equal(d.plat,'linkedin');
@@ -10,7 +10,7 @@ await p.setInputFiles('#file',{name:'shot.png',mimeType:'image/png',buffer:Buffe
 await p.evaluate(()=>window.__answer=q=>({lines:JSON.parse(q.slice(q.lastIndexOf('\n\n')+2)).map(l=>l.replace('conectors','connectors').replace('a afternoon','an afternoon'))}));
 await p.click('text=Proofread');await w(p,120);await shot(p,'d3');await w(p,800);await shot(p,'d4');console.log('tools',await p.locator('#tools').innerText());
 d=Object.values(await DB(p)).find(x=>x.by==='me');assert.equal(d.text,text.replace('conectors','connectors').replace('a afternoon','an afternoon'));
-await p.click('[data-a=dundo]');await w(p,300);assert.equal(await p.inputValue('#post'),text);await p.click('text=Proofread');await w(p,700);await p.click('#marks');await w(p,200);assert(await p.locator('#post').isVisible());
+await p.click('[data-a=pfall]');await w(p,300);assert.equal(await p.inputValue('#post'),text);await p.click('[data-a=pfredo]');await w(p,400);assert.equal(await p.locator('#mir .fx').count(),2);assert(await p.locator('#post').isVisible());
 await p.click('text=Ask for a change');await w(p,400);await p.evaluate(()=>window.__answer=()=>({text:'I replaced three connectors with one server.\n\nWould do it again.'}));await p.keyboard.type('shorter');await shot(p,'d5');await p.keyboard.press('Enter');await w(p,900);await shot(p,'d6');await p.click('[data-a=dundo]');await w(p,300);
 const [pop]=await Promise.all([p.context().waitForEvent('page'),p.click('#dcopy')]);console.log('opened',pop.url());await pop.close();await w(p,400);await shot(p,'d7');
 const clip=await p.evaluate(async()=>{const i=(await navigator.clipboard.read())[0],o={};for(const t of i.types)o[t]=await(await i.getType(t)).text();return o});console.log(JSON.stringify(clip));
