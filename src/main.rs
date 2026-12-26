@@ -87,6 +87,7 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
     }
     let page_api = r.path == "/api" || r.path.starts_with("/api/") || r.path.starts_with("/_blob/");
     let auth = r.path.starts_with("/auth/");
+    let ai_write = matches!((r.method, r.path), ("PUT", "/api/ai/key") | ("POST", "/api/ai"));
     if page_api || auth {
         // The OAuth client and the identity provider reach these endpoints through top-level redirects.
         let sign_in = r.method == "GET" && matches!(r.path, "/auth/login" | "/auth/callback");
@@ -97,6 +98,9 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
             if sign_in {
                 auth_headers(c);
                 return account::SignInFailure::Origin.reply(c, "/");
+            }
+            if ai_write {
+                return web::const_json(403, br#"{"error":"origin"}"#);
             }
             return web::error(c, 403, "origin", "Open Engager to make this request.");
         }
@@ -112,6 +116,7 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
         let owner = match account::owner(r.header("cookie")).await {
             Ok(Some(owner)) => owner,
             Ok(None) => return web::sign_in(),
+            Err(e) if ai_write => return ai::database_error(&e),
             Err(e) => return web::internal(c, e),
         };
         c.header("cache-control", "no-store");

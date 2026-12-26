@@ -93,9 +93,106 @@ fn raw<'a>(input: &'a [u8], name: &str) -> Option<&'a [u8]> {
     }
 }
 
-async fn request(provider: Provider, key: &str, path: &str, post: Option<Vec<u8>>) -> io::Result<Vec<u8>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    NoKey,
+    BadKey,
+    NoCredit,
+    RateLimited,
+    Unreachable,
+    Provider,
+}
+
+impl Failure {
+    fn reply(self) -> Reply {
+        let (status, body): (_, &[u8]) = match self {
+            Self::NoKey => (409, br#"{"error":"no_key"}"#),
+            Self::BadKey => (422, br#"{"error":"bad_key"}"#),
+            Self::NoCredit => (402, br#"{"error":"no_credit"}"#),
+            Self::RateLimited => (429, br#"{"error":"rate_limited"}"#),
+            Self::Unreachable => (503, br#"{"error":"unreachable"}"#),
+            Self::Provider => (502, br#"{"error":"provider"}"#),
+        };
+        web::const_json(status, body)
+    }
+
+    fn wire(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::FileTooLarge | io::ErrorKind::InvalidData => Self::Provider,
+            _ => Self::Unreachable,
+        }
+    }
+}
+
+fn failure(provider: Provider, status: u16, body: &[u8]) -> Failure {
+    let error = || raw(body, "error").unwrap_or_default();
+    let credit = match (provider, status) {
+        (Provider::Anthropic, 400) => string(error(), "message")
+            .is_some_and(|s| s.starts_with("Your credit balance is too low to access the Anthropic API")),
+        (Provider::Anthropic, 429) => raw(error(), "details")
+            .and_then(|d| string(d, "error_code"))
+            .is_some_and(|s| s == "enforced_spend_limit_reached"),
+        (Provider::OpenAi, 429) => string(error(), "code").is_some_and(|s| {
+            matches!(
+                s.as_ref(),
+                "insufficient_quota"
+                    | "credit_balance_exhausted"
+                    | "billing_hard_limit_reached"
+                    | "organization_usage_limit_exceeded"
+                    | "organization_spend_limit_exceeded"
+                    | "api_key_spend_limit_exceeded"
+                    | "project_spend_limit_exceeded"
+                    | "usage_limit_exceeded"
+            )
+        }),
+        _ => false,
+    };
+    if credit {
+        return Failure::NoCredit;
+    }
+    match status {
+        401 | 403 => Failure::BadKey,
+        402 => Failure::NoCredit,
+        408 | 500..=599 => Failure::Unreachable,
+        429 => Failure::RateLimited,
+        _ => Failure::Provider,
+    }
+}
+
+async fn exchange(wire: impl client::Wire, provider: Provider, input: &[u8]) -> Result<Vec<u8>, Failure> {
+    let response = client::send(wire, input).await.map_err(Failure::wire)?;
+    let status = response.status;
+    if status != 200 {
+        // Only these statuses need the provider's error body, and only for classification.
+        let mut output = Vec::new();
+        if matches!((provider, status), (Provider::Anthropic, 400 | 429) | (Provider::OpenAi, 429)) {
+            let mut response = response.limit(8 << 10);
+            while let Ok(Some(piece)) = response.next().await {
+                output.extend_from_slice(piece);
+            }
+        }
+        return Err(failure(provider, status, &output));
+    }
+    let mut response = response.limit(8 << 20);
+    let mut output = Vec::new();
+    while let Some(piece) = response.next().await.map_err(Failure::wire)? {
+        output.extend_from_slice(piece);
+    }
+    if matches!(provider, Provider::OpenRouter)
+        && let Some(error) = raw(&output, "error")
+    {
+        let status = match field(error, "code") {
+            Some(Val::Num(code)) => code.parse().unwrap_or(0),
+            _ => 0,
+        };
+        return Err(failure(provider, status, &[]));
+    }
+    Ok(output)
+}
+
+async fn request(provider: Provider, key: &str, path: &str, post: Option<Vec<u8>>) -> Result<Vec<u8>, Failure> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::other("invalid key format"));
+        return Err(Failure::BadKey);
     }
     let host = provider.host();
     let auth = match provider {
@@ -106,20 +203,25 @@ async fn request(provider: Provider, key: &str, path: &str, post: Option<Vec<u8>
     let body = post.unwrap_or_default();
     let mut wire = format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\n{auth}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes();
     wire.extend(&body);
-    let mut response = client::send(Tls::connect(host, 443).await?, &wire).await?.limit(8 << 20);
-    if response.status != 200 {
-        return Err(io::Error::other("provider rejected the request"));
-    }
-    let mut output = Vec::new();
-    while let Some(piece) = response.next().await? {
-        output.extend_from_slice(piece);
-    }
-    Ok(output)
+    let tls = Tls::connect(host, 443).await.map_err(|_| Failure::Unreachable)?;
+    exchange(tls, provider, &wire).await
 }
 
-async fn model_list(provider: Provider, key: &str) -> Option<Vec<catalog::Model>> {
-    let list = request(provider, key, provider.models(), None).await.ok()?;
-    catalog::parse(provider, &list)
+async fn model_list(provider: Provider, key: &str) -> Result<Vec<catalog::Model>, Failure> {
+    let list = request(provider, key, provider.models(), None).await?;
+    catalog::parse(provider, &list).ok_or(Failure::Provider)
+}
+
+async fn while_connected<T>(c: &mut Ctx, call: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+    match c.while_connected(rt::timeout(DIAL_TIME, call)).await {
+        Some(Ok(result)) => result,
+        _ => Err(Failure::Unreachable),
+    }
+}
+
+pub fn database_error(e: &pg::Error) -> Reply {
+    web::log_database(e);
+    web::const_json(500, br#"{"error":"internal"}"#)
 }
 
 fn prompt_text(provider: Provider, input: &[u8]) -> Option<String> {
@@ -149,19 +251,6 @@ fn prompt_text(provider: Provider, input: &[u8]) -> Option<String> {
         })?;
     }
     (!text.is_empty()).then_some(text)
-}
-
-fn provider_failed(c: &mut Ctx) -> Reply {
-    web::error(
-        c,
-        502,
-        "provider",
-        "The AI provider could not complete the request. Check the key and model, or try again.",
-    )
-}
-
-fn no_key(c: &mut Ctx) -> Reply {
-    web::error(c, 409, "no_key", "Add an AI key in Connections first.")
 }
 
 enum KeyChange<'a> {
@@ -197,26 +286,23 @@ fn key_change(body: &[u8]) -> Option<KeyChange<'_>> {
 
 pub async fn put(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     let Some(change) = key_change(r.body) else {
-        return web::error(c, 400, "ai_key", "Send a supported provider and API key, or a model for your saved key.");
+        return web::const_json(400, br#"{"error":"ai_key"}"#);
     };
     let (provider, secret, requested, sealed) = match change {
         KeyChange::Save { provider, key, model } => (provider, key, model, None),
         KeyChange::Model(model) => match account_key(owner).await {
             Ok(Some(key)) => (key.provider, Cow::Owned(key.key), Some(model), Some(key.sealed)),
-            Ok(None) => return no_key(c),
-            Err(e) => return web::internal(c, e),
+            Ok(None) => return Failure::NoKey.reply(),
+            Err(e) => return database_error(&e),
         },
     };
     let secret = secret.trim();
-    let lookup = rt::timeout(DIAL_TIME, model_list(provider, secret));
-    let Some(Ok(Some(models))) = c.while_connected(lookup).await else { return provider_failed(c) };
+    let models = match while_connected(c, model_list(provider, secret)).await {
+        Ok(models) => models,
+        Err(failure) => return failure.reply(),
+    };
     let Some(model) = catalog::select(&models, requested.as_deref().map(str::trim)) else {
-        let message = if requested.is_some() {
-            "The selected model is unavailable with this key."
-        } else {
-            "This key has no models available for text chat."
-        };
-        return web::error(c, 400, "model", message);
+        return web::const_json(400, br#"{"error":"model"}"#);
     };
     let stored = async {
         let mut db = pg::get().await?;
@@ -232,13 +318,8 @@ pub async fn put(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     .await;
     match stored {
         Ok(true) => models_reply(c, &models, Some(model)),
-        Ok(false) => web::error(
-            c,
-            409,
-            "key_changed",
-            "The key changed while checking the model. Reload Connections and try again.",
-        ),
-        Err(e) => web::internal(c, e),
+        Ok(false) => web::const_json(409, br#"{"error":"key_changed"}"#),
+        Err(e) => database_error(&e),
     }
 }
 
@@ -280,12 +361,13 @@ async fn account_key(owner: i64) -> Result<Option<Key>, pg::Error> {
 pub async fn models(owner: i64, c: &mut Ctx) -> Reply {
     let key = match account_key(owner).await {
         Ok(Some(key)) => key,
-        Ok(None) => return no_key(c),
-        Err(e) => return web::internal(c, e),
+        Ok(None) => return Failure::NoKey.reply(),
+        Err(e) => return database_error(&e),
     };
-    let lookup = rt::timeout(DIAL_TIME, model_list(key.provider, &key.key));
-    let Some(Ok(Some(models))) = c.while_connected(lookup).await else { return provider_failed(c) };
-    models_reply(c, &models, None)
+    match while_connected(c, model_list(key.provider, &key.key)).await {
+        Ok(models) => models_reply(c, &models, None),
+        Err(failure) => failure.reply(),
+    }
 }
 
 fn models_reply(c: &mut Ctx, models: &[catalog::Model], selected: Option<&str>) -> Reply {
@@ -331,19 +413,19 @@ async fn reserve(owner: i64) -> Result<Reservation, pg::Error> {
 
 pub async fn complete(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     let Some(prompt) = string(r.body, "prompt").filter(|p| !p.trim().is_empty()) else {
-        return web::error(c, 400, "prompt", "Send a prompt as text.");
+        return web::const_json(400, br#"{"error":"prompt"}"#);
     };
     if prompt.len() > PROMPT_BYTES {
-        return web::error(c, 413, "prompt_size", "The prompt can be at most 100 KB.");
+        return web::const_json(413, br#"{"error":"prompt_size"}"#);
     }
     let key = match reserve(owner).await {
         Ok(Reservation::Accepted(key)) => key,
-        Ok(Reservation::NoKey) => return no_key(c),
+        Ok(Reservation::NoKey) => return Failure::NoKey.reply(),
         Ok(Reservation::Limited) => {
             c.header("retry-after", "60");
-            return web::error(c, 429, "rate_limited", "Too many requests. Try again in a minute.");
+            return Failure::RateLimited.reply();
         }
-        Err(e) => return web::internal(c, e),
+        Err(e) => return database_error(&e),
     };
     let (path, token_limit) = key.provider.completion();
     let mut input = b"{\"model\":".to_vec();
@@ -352,9 +434,11 @@ pub async fn complete(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     input.extend_from_slice(b",\"messages\":[{\"role\":\"user\",\"content\":");
     j::str(&mut input, prompt.as_bytes());
     input.extend_from_slice(b"}]}");
-    let call = rt::timeout(DIAL_TIME, request(key.provider, &key.key, path, Some(input)));
-    let Some(Ok(Ok(result))) = c.while_connected(call).await else { return provider_failed(c) };
-    let Some(text) = prompt_text(key.provider, &result) else { return provider_failed(c) };
+    let result = match while_connected(c, request(key.provider, &key.key, path, Some(input))).await {
+        Ok(result) => result,
+        Err(failure) => return failure.reply(),
+    };
+    let Some(text) = prompt_text(key.provider, &result) else { return Failure::Provider.reply() };
     c.out.extend_from_slice(b"{\"text\":");
     j::str(&mut c.out, text.as_bytes());
     c.out.push(b'}');
@@ -418,4 +502,84 @@ fn accepts_key_setup_and_model_only_changes() {
     ] {
         assert!(key_change(input).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn provider_errors_through_http() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    pg::test::run(async |_| {
+        for (provider, status, body, expected) in [
+            (Provider::Anthropic, 401, "{}", Failure::BadKey),
+            (
+                Provider::Anthropic,
+                400,
+                r#"{"error":{"message":"Your credit balance is too low to access the Anthropic API. Private details."}}"#,
+                Failure::NoCredit,
+            ),
+            (
+                Provider::Anthropic,
+                429,
+                r#"{"error":{"details":{"error_code":"enforced_spend_limit_reached"}}}"#,
+                Failure::NoCredit,
+            ),
+            (Provider::Anthropic, 429, "{}", Failure::RateLimited),
+            (Provider::Anthropic, 529, "{}", Failure::Unreachable),
+            (Provider::Anthropic, 400, "{}", Failure::Provider),
+            (Provider::OpenAi, 403, "{}", Failure::BadKey),
+            (
+                Provider::OpenAi,
+                429,
+                r#"{"error":{"code":"insufficient_quota","message":"Private details"}}"#,
+                Failure::NoCredit,
+            ),
+            (Provider::OpenAi, 429, "{}", Failure::RateLimited),
+            (Provider::OpenAi, 504, "{}", Failure::Unreachable),
+            (Provider::OpenAi, 404, "{}", Failure::Provider),
+            (Provider::OpenRouter, 401, "{}", Failure::BadKey),
+            (Provider::OpenRouter, 402, "{}", Failure::NoCredit),
+            (Provider::OpenRouter, 200, r#"{"error":{"code":429,"message":"Private details"}}"#, Failure::RateLimited),
+            (Provider::OpenRouter, 502, "{}", Failure::Unreachable),
+            (Provider::OpenRouter, 422, "{}", Failure::Provider),
+        ] {
+            for (method, path) in [("GET", provider.models()), ("POST", provider.completion().0)] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = listener.local_addr().unwrap();
+                let request = format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\n\r\n");
+                let size = request.len();
+                let stub = std::thread::spawn(move || {
+                    let (mut wire, _) = listener.accept().unwrap();
+                    let mut request = vec![0; size];
+                    wire.read_exact(&mut request).unwrap();
+                    assert!(request.starts_with(format!("{method} {path} ").as_bytes()));
+                    write!(
+                        wire,
+                        "HTTP/1.1 {status} Stub\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                });
+                let socket = client::dial("127.0.0.1", address.port()).await.unwrap();
+                assert_eq!(exchange(socket, provider, request.as_bytes()).await, Err(expected));
+                stub.join().unwrap();
+            }
+        }
+        for (failure, status, body) in [
+            (Failure::NoKey, 409, br#"{"error":"no_key"}"#.as_slice()),
+            (Failure::BadKey, 422, br#"{"error":"bad_key"}"#),
+            (Failure::NoCredit, 402, br#"{"error":"no_credit"}"#),
+            (Failure::RateLimited, 429, br#"{"error":"rate_limited"}"#),
+            (Failure::Unreachable, 503, br#"{"error":"unreachable"}"#),
+            (Failure::Provider, 502, br#"{"error":"provider"}"#),
+        ] {
+            let reply = failure.reply();
+            assert_eq!(reply.status, status);
+            assert!(matches!(reply.body, mote::http::Body::Static(value) if value == body));
+        }
+        Ok(())
+    });
 }
