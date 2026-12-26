@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const extra = process.argv.slice(2);
-const tests = ['d1.mjs', 'd2.mjs', 'run4.mjs', 'adapter.mjs', 'parity.mjs', 'motion.mjs'];
+const tests = ['d1.mjs', 'd2.mjs', 'run4.mjs', 'adapter.mjs', 'parity.mjs', 'motion.mjs', 'layout.mjs'];
 
 for (const t of tests) {
   console.log('=== ' + t + ' ===');

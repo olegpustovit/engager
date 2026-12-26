@@ -9,15 +9,15 @@ type Sent = (&'static str, &'static [u8]);
 /// Path, content type, what a client that takes brotli gets, and what any other gets.
 static FILES: &[(&str, &str, Sent, Sent)] = &[
     (
-        "/assets/app.03543c3588.css",
+        "/assets/app.09301531f7.css",
         "text/css",
         (
             "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.03543c3588.css.br"),
+            include_bytes!("../web/assets/app.09301531f7.css.br"),
         ),
         (
             "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.03543c3588.css.gz"),
+            include_bytes!("../web/assets/app.09301531f7.css.gz"),
         ),
     ),
     (
