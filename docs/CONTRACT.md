@@ -38,7 +38,8 @@ ai_keys(owner pk, provider, model, sealed bytea, hint text)  -- hint: last 4 cha
 | `PATCH /api/docs/{kind}/{id}` | deep merge: objects merge, everything else replaces, null is stored as null. `proof` replaces in full. One SQL statement; 404 if the document is not there |
 | `DELETE /api/docs/{kind}/{id}` | 200, also when it is already gone; the guide cannot be deleted (409) |
 | `GET /api/events` | event stream; `data: <rev>` whenever this user's rev changed, and once at the start |
-| `POST /api/files` | raw body, `content-type`, `x-file-name` (percent-encoded). image/*, video/*, application/pdf; 20 MB a file, 1 GB a user. 200 `{"id","contentType","sizeBytes"}` |
+| `POST /api/files` | raw body, `content-type`, `x-file-name` (percent-encoded). image/*, video/*, application/pdf; 95 MiB per single request, 10 GiB per user including unfinished uploads. 200 `{"id","contentType","sizeBytes"}` |
+| `POST /api/files/upload` | `{"name","type","size","draft"?}`. Returns a signed upload descriptor for up to 1 GiB. The browser sends files larger than 32 MiB in parts. An optional draft id lets the server attach the file when it finishes. |
 | `GET /_blob/{id}` | owner only, ranges, `nosniff`, `content-security-policy: sandbox; default-src 'none'`, download for anything but raster images, SVG, video and pdf. SVG is served inline as an image under that policy |
 | `DELETE /api/files/{id}` | 200 |
 | `PUT /api/ai/key` | `{"provider":"anthropic|openai|openrouter|groq","key"}` validates the key against the provider catalog, selects a text chat model and stores the key sealed. `{"model"}` alone changes the model for the stored key after checking the same catalog. Both return `{"model","models":["id",...]}`. An initial save may also specify a model from the catalog. The key is never returned or logged. |
@@ -57,6 +58,14 @@ AI model defaults use the catalog returned for the key. Anthropic prefers the ne
 
 Page answers carry `content-security-policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `referrer-policy: same-origin`, `x-content-type-options: nosniff`.
 
+## Upload links
+
+The signed URL has its token in the query of `/upload`. Keep the query out of proxy and application logs. The link authorizes the transfer for 24 hours and carries the owner, draft, file id, byte size, file name, MIME type and agent name, when present. Requests use no cookies. The route sends no CORS headers.
+
+Use tus 1.0.0 `HEAD` and `PATCH`. Send `Tus-Resumable: 1.0.0`, and send `Content-Type: application/offset+octet-stream` and the current `Upload-Offset` with each PATCH. HEAD returns the offset and total length. A successful PATCH returns 204 with the next offset. A wrong offset returns 409. An active writer holds an exclusive file lock. Competing writers get 423. Engager recommends 32 MiB parts and allows at most 95 MiB in a request. Plain PUT and POST can also send the whole file up to 95 MiB and return `{"id","contentType","sizeBytes","draft","updated"}` when an attachment is made.
+
+A transfer can use up to 1 GiB. The owner’s 10 GiB quota includes the full declared sizes of uploads that have started. File length is the resume offset, including bytes received before a dropped connection. After 24 hours without a write request, cleanup removes the partial file and frees its reservation. An accepted final transfer creates the file, attaches it, updates the draft, and publishes one revision. A receipt survives any subsequent removal until the link expires, so a replay cannot attach the file again. Draft text, wording history, proof and user edit flags are unaffected by media changes.
+
 ## Agents: `/mcp`
 
 Streamable HTTP, OAuth 2.1 (this app is its own authorization server: dynamic registration, authorization code with PKCE S256, refresh rotation, revocation; the person signs in with Microapps ID and allows the client on one plain page). Scope `engager`. The token's subject is the user id.
@@ -65,6 +74,9 @@ The Replies tools follow `prototype/mcp/engager.mjs` from the `replies-next` bra
 
 - `list_targets` (read) filters by `status` (todo, done, skipped or feedback), `day`, `platform` and `needs` (text or summary). The missing-field filter applies before pagination, including within days with more than 100 targets. Pass the returned `before` id for the next page. `limit` is 1–200 and defaults to 20. The short fields include `summary`, `followers`, `role`, `feedback`, `edited_by_user`, a preview of up to 360 UTF-16 code units, and the full `text_length` in UTF-16 code units.
 - `update_target` takes `id` and any of `reply`, `why`, `day`, `url`, `name`, `handle`, `role`, `followers`, `posted`, `text` and `summary`. Adding the full text or summary leaves the reply and its versions intact, even after an edit or posting. Only a todo target without a user edit may receive a new reply or why. A new link is refused when another target has it. The id never changes.
+- `list_drafts` and `save_draft` include `media` as an array of `{id,name,type,added_by}`. Browser files have `added_by: "me"`. The draft document itself includes `by` on files added by an agent, and the page preserves it.
+- `add_media` takes a draft id and 1–20 files. Send a distinct `id`, a `name` with an extension, and the byte `size`. The extension determines the media type. `mimeType` is optional. Inline `data` is base64 for raster images, up to 1 MiB decoded per call. Other files get `uploads` with the caller’s `fileId`, `name`, `url`, `method`, `headers`, `credentials`, `expiresAt`, `partBytes` and a resumable shell `command`. Creating upload links does not change the draft or revision.
+- `remove_media` takes `draft` and file `id`. Removing a file the user added requires `user_asked: true`. Removing media or deleting a draft removes the underlying file once no draft or post of the owner refers to it.
 - `list_posts` (read): `platform`, `kind`, `needs` ("numbers": no snapshot in 7 days; "text": empty text), `limit`, `before`.
 - `add_stats`: up to 100 of `{url or id, date, views, eng, likes, replies, reposts, saves, text?, posted?, kind?}`. One snapshot per post and date; sending it again replaces that one. Creates an unknown post from its url.
 
@@ -102,3 +114,5 @@ After migration 0006, the schema-5 binary refuses to start. Prepare a rollback b
 After migration 0007, use the schema-7 rollback build of e9a85a3. Old pages leave proof metadata alone when typing. Older agents still apply their old edit rules. The schema-7 history continues through the rollback.
 
 Migration 0008 widens the AI provider constraint to include Groq and preserves existing keys. Use the schema-8 rollback build of c8cec1b after this migration. That build starts with Groq keys stored and cannot use them until the Groq release is restored.
+
+Migration 0009 widens the file size constraint to 1 GiB. A schema-9 rollback build can use the previous application with the same migration embedded.

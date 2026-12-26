@@ -88,7 +88,7 @@ You need Rust, the [mote](https://github.com/olegpustovit/mote) command, Postgre
 | `DATA_DIR` | A lasting folder for uploads. Copies that share a database share this too |
 | `PORT`, `APP_LISTEN` | Port or full listen address |
 
-Put it behind a proxy that handles HTTPS, allows 20 MiB uploads and passes server-sent events through.
+Put it behind a proxy that handles HTTPS, allows 100 MB request bodies and passes server-sent events through. Log only the path for /upload so signed query tokens stay out of access logs. Files can be up to 1 GiB in 32 MiB parts, with a 10 GiB quota per user.
 
 ## Work on it
 
