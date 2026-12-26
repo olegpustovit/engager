@@ -15,32 +15,59 @@ const box=s=>({
  rawGet(k){try{return JSON.parse(s().getItem('engager:'+k))}catch{return null}},
  rawDel(k){try{s().removeItem('engager:'+k)}catch{}},
  keys(p){const pr=pfx();try{return Object.keys(s()).filter(k=>k.startsWith(pr+p)).map(k=>k.slice(pr.length))}catch{return[]}},
- clear(){const pr=pfx();try{for(const k of Object.keys(s()))if(scope&&k.startsWith(pr)||/^engager:(last|copied|old|at|[wc]:)/.test(k))s().removeItem(k)}catch{}}
+ clear(){const pr=pfx();try{for(const k of Object.keys(s()))if(scope&&k.startsWith(pr)||/^engager:(last|copied|old|at|[wcb]:)/.test(k))s().removeItem(k)}catch{}}
 }),disk=box(()=>localStorage),tab=box(()=>sessionStorage);
-/* one write at a time per document; later edits are merged. Every write also waits on disk until it is confirmed, so a reload or a lost connection cannot drop it. */
-const pend=new Map(),pendCreate=new Map(),busy=new Set(),timers={};
+/* one write at a time per document; later edits are merged. proof is always replaced wholesale. Every write waits on disk until confirmed. */
+const pend=new Map(),pendBase=new Map(),pendCreate=new Map(),busy=new Set(),inflight=new Map(),timers={};
 const local=path=>{const[c,id]=path.split('/');return c==='guide'?G:store[c].get(id)};
-function merge(a,b){for(const k in b)a[k]=b[k]&&typeof b[k]==='object'&&!Array.isArray(b[k])?merge({...(a[k]||{})},b[k]):b[k];return a}
+function merge(a,b){for(const k in b)a[k]=k!=='proof'&&b[k]&&typeof b[k]==='object'&&!Array.isArray(b[k])?merge({...(a[k]||{})},b[k]):b[k];return a}
 function same(a,b){if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;if(Array.isArray(a)!==Array.isArray(b))return false;if(Array.isArray(a))return a.length===b.length&&a.every((x,i)=>same(x,b[i]));const ka=Object.keys(a).filter(k=>a[k]!==undefined),kb=Object.keys(b).filter(k=>b[k]!==undefined);return ka.length===kb.length&&ka.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&same(a[k],b[k]))}
 function save(path,patch,wait=0){const cur=local(path);if(cur)merge(cur,patch);pend.set(path,merge(pend.get(path)||{},patch));disk.set('w:'+path,merge(disk.get('w:'+path)||{},patch));clearTimeout(timers[path]);timers[path]=setTimeout(()=>flush(path),wait)}
-async function flush(path,ka=false){if(busy.has(path)||!pend.has(path))return;if(pendCreate.has(path))return retryCreate(path,ka);const p=pend.get(path);pend.delete(path);busy.add(path);let again=true;
- try{await db.doc(path).update(p,ka?{keepalive:true}:undefined);settled(path);trouble('')}
- catch(e){pend.set(path,merge(p,pend.get(path)||{}));again=false;if(e.code==='sign_in')return;const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>flush(path),3000)}
- finally{busy.delete(path);if(again&&pend.has(path))flush(path)}}
+function saveProof(path,patch,proofBase){const cur=local(path);if(cur)merge(cur,patch);pend.set(path,merge(pend.get(path)||{},patch));pendBase.set(path,proofBase);disk.set('w:'+path,merge(disk.get('w:'+path)||{},patch));disk.set('b:'+path,proofBase);clearTimeout(timers[path]);return flush(path)}
+function flush(path,ka=false){if(busy.has(path)||!pend.has(path))return Promise.resolve(true);if(pendCreate.has(path))return retryCreate(path,ka);
+ const p=pend.get(path),base=pendBase.get(path);pend.delete(path);pendBase.delete(path);busy.add(path);
+ const wire=base!==undefined&&p.proof?.at?{...p,proof_base:base}:p;
+ const run=(async()=>{let again=true,ok=false;
+  try{await db.doc(path).update(wire,ka?{keepalive:true}:undefined);disk.set('b:'+path,pendBase.get(path)??null);settled(path);trouble('');ok=true;return true}
+  catch(e){
+   if(e.code==='proof_conflict'){
+    const typedMore=pend.has(path);
+    if(typedMore){const curP=pend.get(path);if(curP&&curP.proof)curP.proof=null;disk.set('w:'+path,curP);disk.set('b:'+path,null)}
+    else{disk.set('w:'+path,null);disk.set('b:'+path,null);again=false}
+    if(typeof Proof==='object'&&Proof.conflict)Proof.conflict(path,typedMore);
+    return false;
+   }
+   const merged=merge(p,pend.get(path)||{});pend.set(path,merged);
+   if(base!==undefined&&merged.proof?.at===p.proof?.at)pendBase.set(path,base);
+   again=false;if(e.code==='sign_in')return false;
+   const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>flush(path),3000);return false
+  }
+  finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(again&&pend.has(path))flush(path)}})();
+ inflight.set(path,run);return run}
+async function flushNow(path){clearTimeout(timers[path]);
+ while(busy.has(path)||pend.has(path)||pendCreate.has(path)){
+  if(busy.has(path)){const ok=await inflight.get(path);if(ok===false&&!busy.has(path)&&(pend.has(path)||pendCreate.has(path)))return false;continue}
+  const ok=pendCreate.has(path)?await retryCreate(path):await flush(path);
+  if(!ok)return false;
+ }return true}
 const settled=path=>{disk.set('w:'+path,pend.get(path)||null);if(!pend.has(path)&&typeof saved==='function')saved(path)};
 /* what an earlier visit could not save is sent now */
 function resend(){
- for(const k of disk.keys('c:')){const path=k.slice(2),body=disk.get(k);if(!body){disk.set(k,null);continue}if(local(path)){disk.set(k,null);continue}const wp=disk.get('w:'+path);if(wp){merge(body,wp);disk.set('w:'+path,null)}create(path,body)}
- for(const k of disk.keys('w:')){const path=k.slice(2),p=disk.get(k),cur=local(path);if(p&&cur){const next=merge(JSON.parse(JSON.stringify(cur)),p);if(same(cur,next))disk.set(k,null);else save(path,p)}else disk.set(k,null)}
+ for(const k of disk.keys('c:')){const path=k.slice(2),body=disk.get(k);if(!body){disk.set(k,null);continue}if(local(path)){disk.set(k,null);continue}const wp=disk.get('w:'+path);if(wp){merge(body,wp);disk.set('w:'+path,null);disk.set('b:'+path,null)}create(path,body)}
+ for(const k of disk.keys('w:')){const path=k.slice(2),p=disk.get(k),b=disk.get('b:'+path),cur=local(path);if(p&&cur){const next=merge(JSON.parse(JSON.stringify(cur)),p);if(same(cur,next)){disk.set(k,null);disk.set('b:'+path,null)}else if(typeof b==='string'&&p.proof?.at)saveProof(path,p,b);else save(path,p)}else{disk.set(k,null);disk.set('b:'+path,null)}}
 }
-async function retryCreate(path,ka=false){if(busy.has(path)||!pendCreate.has(path))return;const body=local(path)||pendCreate.get(path);busy.add(path);let ok=false;
- try{await db.doc(path).set(body,ka?{keepalive:true}:undefined);pendCreate.delete(path);pend.delete(path);disk.set('c:'+path,null);settled(path);trouble('');ok=true}
- catch(e){if(e.code==='sign_in')return;const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>retryCreate(path),3000)}
- finally{busy.delete(path);if(ok&&pend.has(path))flush(path)}}
-async function create(path,body){const[c,id]=path.split('/');store[c].set(id,body);gone.delete(path);disk.set('c:'+path,body);await dying.get(path);busy.add(path);try{await db.doc(path).set(body);pendCreate.delete(path);disk.set('c:'+path,null);trouble('')}catch(e){if(e.code==='sign_in'){pendCreate.set(path,body);return}const t=e.code==='unavailable'||e.code==='resource_exhausted';if(t){pendCreate.set(path,body);trouble('Not saved yet. Trying again.');setTimeout(()=>retryCreate(path),3000);return}disk.set('c:'+path,null);store[c].delete(id);trouble('Not saved. '+(e.message||e.code));render()}finally{busy.delete(path);if(pend.has(path)&&!pendCreate.has(path))flush(path)}}
+function retryCreate(path,ka=false){if(busy.has(path)||!pendCreate.has(path))return Promise.resolve(true);const body=local(path)||pendCreate.get(path);busy.add(path);
+ const run=(async()=>{let ok=false;
+  try{await db.doc(path).set(body,ka?{keepalive:true}:undefined);pendCreate.delete(path);pend.delete(path);pendBase.delete(path);disk.set('c:'+path,null);disk.set('b:'+path,null);settled(path);trouble('');ok=true;return true}
+  catch(e){if(e.code==='sign_in')return false;const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>retryCreate(path),3000);return false}
+  finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(ok&&pend.has(path))flush(path)}})();
+ inflight.set(path,run);return run}
+async function create(path,body){const[c,id]=path.split('/');store[c].set(id,body);gone.delete(path);disk.set('c:'+path,body);await dying.get(path);busy.add(path);
+ const run=(async()=>{try{await db.doc(path).set(body);pendCreate.delete(path);disk.set('c:'+path,null);trouble('');return true}catch(e){if(e.code==='sign_in'){pendCreate.set(path,body);return false}const t=e.code==='unavailable'||e.code==='resource_exhausted';if(t){pendCreate.set(path,body);trouble('Not saved yet. Trying again.');setTimeout(()=>retryCreate(path),3000);return false}disk.set('c:'+path,null);store[c].delete(id);trouble('Not saved. '+(e.message||e.code));render();return false}finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(pend.has(path)&&!pendCreate.has(path))flush(path)}})();
+ inflight.set(path,run);return run}
 /* deleted at once here; a failed delete brings it back */
 const gone=new Set(),dying=new Map();
-function remove(path){const[c,id]=path.split('/'),old=store[c].get(id);clearTimeout(timers[path]);pend.delete(path);disk.set('w:'+path,null);disk.set('c:'+path,null);pendCreate.delete(path);store[c].delete(id);gone.add(path);const p=(async()=>{while(busy.has(path))await new Promise(r=>setTimeout(r,40));try{await db.doc(path).delete()}catch(e){if(e.code==='sign_in')return;if(gone.delete(path)){store[c].set(id,old);trouble('Not deleted. '+(e.message||e.code));render()}}})();dying.set(path,p);p.finally(()=>{if(dying.get(path)===p)dying.delete(path)});return p}
+function remove(path){const[c,id]=path.split('/'),old=store[c].get(id);clearTimeout(timers[path]);pend.delete(path);pendBase.delete(path);disk.set('w:'+path,null);disk.set('b:'+path,null);disk.set('c:'+path,null);pendCreate.delete(path);store[c].delete(id);gone.add(path);const p=(async()=>{while(busy.has(path))await new Promise(r=>setTimeout(r,40));try{await db.doc(path).delete()}catch(e){if(e.code==='sign_in')return;if(gone.delete(path)){store[c].set(id,old);trouble('Not deleted. '+(e.message||e.code));render()}}})();dying.set(path,p);p.finally(()=>{if(dying.get(path)===p)dying.delete(path)});return p}
 function trouble(t){trouble.t=t;const f=$('#fault'),s=$('#save');if(f){f.firstElementChild.textContent=t||f.textContent;f.classList.toggle('on',!!t);t&&s.classList.remove('on');if(t)return}s.textContent=t;s.classList.toggle('on',!!t)}
 const flushAll=(ka=false)=>{for(const p of[...pendCreate.keys()])retryCreate(p,ka);for(const p of[...pend.keys()]){clearTimeout(timers[p]);flush(p,ka)}};
 addEventListener('pagehide',()=>flushAll(true));document.addEventListener('visibilitychange',()=>document.hidden&&flushAll(false));
@@ -48,7 +75,9 @@ const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+Stri
 function day(s,o={}){if(!s)return'';const d=new Date(s+'T12:00'),n=Math.round((new Date(today()+'T12:00')-d)/864e5);if(n===0)return o.low?'today':'Today';if(n===1)return o.low?'yesterday':'Yesterday';const f={day:'numeric',month:o.short?'short':'long'};if(o.week)f.weekday='long';if(d.getFullYear()!==new Date().getFullYear())f.year='numeric';return d.toLocaleDateString('en-GB',f)}
 const all=()=>[...T.entries()].map(([id,t])=>({id,t})).sort((a,b)=>b.t.day.localeCompare(a.t.day)||(a.t.plat===b.t.plat?a.t.n-b.t.n:a.t.plat==='x'?-1:1));
 const st=t=>t.status||'todo',last=()=>all()[0]?.t.day,ofDay=d=>all().filter(x=>x.t.day===d),left=d=>ofDay(d).filter(x=>st(x.t)==='todo').length;
-const words=t=>t.reply??t.draft??'',edited=t=>t.reply!=null&&t.reply!==t.draft;
+/* Proofread's fixes belong to Proofread. A reply that differs from the draft only by them was not rewritten by anybody. */
+const unfix=(s,f)=>[...(f||[])].sort((a,b)=>b.at-a.at).reduce((s,x)=>s.startsWith(x.now,x.at)?s.slice(0,x.at)+x.was+s.slice(x.at+x.now.length):s,s);
+const words=t=>t.reply??t.draft??'',edited=t=>t.reply!=null&&t.reply!==t.draft&&unfix(t.reply,t.proof?.fixes)!==t.draft;
 const hasFb=t=>!!(t.fb&&((t.fb.post||[]).length||(t.fb.reply||[]).length||(t.fb.note||'').trim()));
 const unread=()=>all().filter(({t})=>!t.learned&&(hasFb(t)||edited(t)));
 function diff(a,b){const A=a.split(/(\s+)/),B=b.split(/(\s+)/),n=A.length,m=B.length,d=Array.from({length:n+1},()=>new Uint16Array(m+1));for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)d[i][j]=A[i]===B[j]?d[i+1][j+1]+1:Math.max(d[i+1][j],d[i][j+1]);let i=0,j=0,h='',del='',ins='';const out=()=>{if(del.trim())h+='<del>'+esc(ins?del.replace(/\s+$/,''):del.replace(/[ \t]+$/,''))+'</del>';if(ins)h+='<ins>'+esc(ins)+'</ins>';del=ins=''};while(i<n||j<m){if(i<n&&j<m&&A[i]===B[j]){if((del||ins)&&!A[i].trim()&&i+1<n&&j+1<m&&A[i+1]!==B[j+1]){del+=A[i];ins+=A[i]}else{out();h+=esc(A[i])}i++;j++}else if(i<n&&(j>=m||d[i+1][j]>=d[i][j+1]))del+=A[i++];else ins+=B[j++]}out();return h}
@@ -66,7 +95,7 @@ if(window.engager){
  window.engager._userScope=()=>scope;
  window.engager._clearUser=()=>{
   for(const k in timers){clearTimeout(timers[k]);delete timers[k]}
-  pend.clear();pendCreate.clear();busy.clear();gone.clear();dying.clear();
+  pend.clear();pendBase.clear();pendCreate.clear();busy.clear();inflight.clear();gone.clear();dying.clear();
   unsubs.forEach(u=>{try{u()}catch{}});unsubs=[];
   disk.clear();tab.clear();
   T.clear();L.clear();Q.clear();N.clear();G=null;ready.clear();
@@ -75,7 +104,7 @@ if(window.engager){
  };
  window.engager._resetForUser=me=>{
   for(const k in timers){clearTimeout(timers[k]);delete timers[k]}
-  pend.clear();pendCreate.clear();busy.clear();gone.clear();dying.clear();
+  pend.clear();pendBase.clear();pendCreate.clear();busy.clear();inflight.clear();gone.clear();dying.clear();
   unsubs.forEach(u=>{try{u()}catch{}});unsubs=[];
   T.clear();L.clear();Q.clear();N.clear();G=null;ready.clear();
   scope=scopeOf(me);
