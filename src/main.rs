@@ -5,7 +5,9 @@ mod ai;
 mod db;
 mod docs;
 mod files;
+mod partial_upload;
 mod ui;
+mod upload_link;
 mod web;
 
 use mote::{
@@ -26,6 +28,7 @@ struct App {
     public: &'static str,
     signin: Provider,
     files: mote_files::Dir,
+    partials: partial_upload::Directory,
     kek: [u8; 32],
     oauth: mote_auth::oauth::OAuth,
     mcp: mote_mcp::Server,
@@ -50,9 +53,10 @@ fn auth_headers(c: &mut Ctx) {
 }
 
 fn take(r: &Req<'_>) -> Take {
-    if (r.method, r.path) == ("POST", "/api/files") {
-        // The upload handler enforces the limit and can return a JSON error.
-        return Take::Stream(u64::MAX);
+    if (r.method, r.path) == ("POST", "/api/files") || partial_upload::takes_body(r) {
+        // Check a stated length after authorizing the request, so errors can be JSON.
+        let limit = if r.header("content-length").is_some() { u64::MAX } else { files::SINGLE_BYTES };
+        return Take::Stream(limit);
     }
     Take::Whole(match (r.method, r.path) {
         ("POST", "/api/import") => docs::IMPORT_BYTES,
@@ -69,6 +73,10 @@ fn take(r: &Req<'_>) -> Take {
 async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
     match (r.method, r.path) {
         ("GET" | "HEAD", "/healthz") => return web::text(200, b"ok"),
+        (_, "/upload") => {
+            c.header("cache-control", "no-store");
+            return partial_upload::route(r, c).await;
+        }
         #[cfg(feature = "count")]
         ("GET", "/debug/allocs") => {
             mote::json::num(&mut c.out, mote::count::allocations() as i64, 1);
@@ -136,6 +144,7 @@ async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
             ("GET", "/api/sync") => docs::sync(owner, r, c).await,
             ("GET", "/api/events") => docs::events(owner, r, c),
             ("POST", "/api/files") => files::upload(owner, r, c).await,
+            ("POST", "/api/files/upload") => partial_upload::create(owner, r, c).await,
             ("GET" | "HEAD", path) if path.starts_with("/_blob/") => files::get(owner, &path[7..], r, c).await,
             ("DELETE", path) if path.starts_with("/api/files/") => files::delete(owner, &path[11..], c).await,
             ("POST", "/api/import") => docs::import(owner, r, c).await,
@@ -187,7 +196,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let data = conf::load("", |env| env.text("DATA_DIR"))?;
     let directory = std::path::Path::new(data).join("files");
     std::fs::create_dir_all(&directory)?;
-    let files = mote_files::Dir::open(directory)?;
+    let files = mote_files::Dir::open(&directory)?;
+    let partials = partial_upload::Directory::open(directory)?;
     let kek = ai::decode_kek(settings.kek.expose()).ok_or("APP_KEK must contain 32 base64-encoded bytes")?;
     let oauth = mote_auth::oauth::OAuth::new(mote_auth::oauth::Config {
         public_url: settings.public.to_owned(),
@@ -198,7 +208,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         consent_css: CONSENT_CSS.into(),
     })?;
     let mcp = agent::server(settings.public);
-    APP.set(App { public: settings.public, signin, files, kek, oauth, mcp }).ok().expect("install once");
+    APP.set(App { public: settings.public, signin, files, partials, kek, oauth, mcp }).ok().expect("install once");
     pg::configure(settings.database.expose(), settings.db_max);
     pg::set_idle(settings.db_idle);
     rt::run(async move {

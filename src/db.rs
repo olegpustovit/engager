@@ -1370,7 +1370,12 @@ pub mod files {
 
     /// Calls `row` for each row and returns how many there were.
     pub async fn remove(db: &mut Pg, owner: i64, id: &str, mut row: impl FnMut(Remove<'_>)) -> Result<u32, Error> {
-        static SQL: &str = r"WITH removed AS (DELETE FROM files WHERE owner = $1 AND id = $2 RETURNING id)
+        static SQL: &str = r"WITH removed AS (
+    DELETE FROM files WHERE owner = $1 AND id = $2 AND NOT EXISTS (
+        SELECT FROM docs WHERE owner = $1 AND kind IN ('drafts', 'posts')
+        AND body->'media' @> jsonb_build_array(jsonb_build_object('id', $2::text))
+    ) RETURNING id
+)
 INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id";
         let params = [Param::Int8(owner), Param::Text(id)];
         let mut failed = Ok(());
@@ -1385,8 +1390,128 @@ INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id"
     }
 
     pub async fn reserve(db: &mut Pg, id: &str) -> Result<(), Error> {
-        static SQL: &str = r"INSERT INTO file_cleanup (id, after) VALUES ($1, now() + interval '1 minute')";
+        static SQL: &str =
+            r"INSERT INTO file_cleanup (id, after) VALUES ($1, now() + interval '1 minute') ON CONFLICT DO NOTHING";
         let params = [Param::Text(id)];
+        db.query(SQL, &params, |_| {}).await?;
+        Ok(())
+    }
+
+    pub struct Draft {
+        pub posted: bool,
+    }
+
+    impl Draft {
+        fn read(mut r: Row<'_>) -> io::Result<Self> {
+            Ok(Self { posted: super::need(r.bool()?, "posted")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"posted\":");
+            out.extend_from_slice(if self.posted { b"true" } else { b"false" });
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn draft(db: &mut Pg, owner: i64, draft: &str, mut row: impl FnMut(Draft)) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT (body->>'status' = 'posted') AS "posted!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2"#;
+        let params = [Param::Int8(owner), Param::Text(draft)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Draft::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct Attach<'a> {
+        pub updated: &'a str,
+    }
+
+    impl<'a> Attach<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { updated: super::need(r.text()?, "updated")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"updated\":");
+            json::str(out, self.updated.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn attach(
+        db: &mut Pg,
+        owner: i64,
+        draft: &str,
+        media: &str,
+        rev: i64,
+        mut row: impl FnMut(Attach<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"UPDATE docs SET body = body || jsonb_build_object(
+    'media', (CASE WHEN jsonb_typeof(body->'media') = 'array' THEN body->'media' ELSE '[]'::jsonb END) || $3::jsonb,
+    'updated', to_char((CASE WHEN body->>'updated' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+                            AND pg_input_is_valid(body->>'updated', 'timestamp with time zone')
+                        THEN greatest(clock_timestamp(), (body->>'updated')::timestamptz + interval '1 millisecond')
+                        ELSE clock_timestamp() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+), rev = $4
+WHERE owner = $1 AND kind = 'drafts' AND id = $2 AND body->>'status' = 'draft'
+RETURNING (body->>'updated') AS "updated!""#;
+        let params = [Param::Int8(owner), Param::Text(draft), Param::Jsonb(media), Param::Int8(rev)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Attach::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct Receipt<'a> {
+        pub id: &'a str,
+    }
+
+    impl<'a> Receipt<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { id: super::need(r.text()?, "id")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn receipt(db: &mut Pg, prefix: &str, mut row: impl FnMut(Receipt<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r"SELECT id FROM file_cleanup WHERE id LIKE ($1::text || ':%')";
+        let params = [Param::Text(prefix)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Receipt::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub async fn remember(db: &mut Pg, id: &str, expires: i64) -> Result<(), Error> {
+        static SQL: &str =
+            r"INSERT INTO file_cleanup (id, after) VALUES ($1, to_timestamp($2::bigint) + interval '1 minute')";
+        let params = [Param::Text(id), Param::Int8(expires)];
         db.query(SQL, &params, |_| {}).await?;
         Ok(())
     }
@@ -1468,6 +1593,92 @@ INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id"
         let params = [Param::Text(id)];
         db.query(SQL, &params, |_| {}).await?;
         Ok(())
+    }
+
+    pub struct PendingUsage {
+        pub bytes: i64,
+    }
+
+    impl PendingUsage {
+        fn read(mut r: Row<'_>) -> io::Result<Self> {
+            Ok(Self { bytes: super::need(r.int8()?, "bytes")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"bytes\":");
+            json::num(out, self.bytes, 1);
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn pending_usage(
+        db: &mut Pg,
+        prefix: &str,
+        exclude: &str,
+        mut row: impl FnMut(PendingUsage),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT coalesce(sum(split_part(id, ':', 4)::bigint), 0)::bigint AS "bytes!"
+FROM file_cleanup WHERE id LIKE ($1::text || ':%') AND id <> $2"#;
+        let params = [Param::Text(prefix), Param::Text(exclude)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match PendingUsage::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub async fn reserve_partial(db: &mut Pg, id: &str) -> Result<(), Error> {
+        static SQL: &str = r"INSERT INTO file_cleanup (id, after) VALUES ($1, now() + interval '24 hours')
+ON CONFLICT (id) DO UPDATE SET after = excluded.after";
+        let params = [Param::Text(id)];
+        db.query(SQL, &params, |_| {}).await?;
+        Ok(())
+    }
+
+    pub async fn unlink_partial(db: &mut Pg, id: &str) -> Result<(), Error> {
+        static SQL: &str = r"INSERT INTO file_cleanup (id, after) VALUES ($1, now()) ON CONFLICT DO NOTHING";
+        let params = [Param::Text(id)];
+        db.query(SQL, &params, |_| {}).await?;
+        Ok(())
+    }
+
+    pub struct Expiry<'a> {
+        pub at: &'a str,
+    }
+
+    impl<'a> Expiry<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { at: super::need(r.text()?, "at")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"at\":");
+            json::str(out, self.at.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn expiry(db: &mut Pg, expires: i64, mut row: impl FnMut(Expiry<'_>)) -> Result<u32, Error> {
+        static SQL: &str =
+            r#"SELECT to_char(to_timestamp($1::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "at!""#;
+        let params = [Param::Int8(expires)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Expiry::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
     }
 }
 

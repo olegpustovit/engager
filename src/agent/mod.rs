@@ -6,7 +6,7 @@ mod link;
 mod similarity;
 mod targets;
 mod tracking;
-mod value;
+pub(crate) mod value;
 
 use crate::{app, db::docs as sql, docs, web};
 use mote::log::{self, F};
@@ -82,6 +82,7 @@ struct Store<'a> {
     by: &'a str,
     rev: i64,
     changed: bool,
+    cleanup: Vec<String>,
     now: String,
     day: String,
 }
@@ -218,6 +219,9 @@ async fn run(call: Call, name: &str, read: bool) -> ToolResult {
         if name == "list_edits" {
             return Ok(ToolResult::json(edits::list(owner, &args).await?));
         }
+        if name == "add_media" {
+            return Ok(ToolResult::json(drafts::add_media(owner, by, &args).await?.as_json().into_bytes()));
+        }
         let body = transact(owner, by, name, read, args).await?;
         Ok(if name == "get_guide" {
             ToolResult::text(body.s("guide"))
@@ -311,7 +315,7 @@ async fn transact(owner: i64, by: &str, name: &str, read: bool, args: V) -> Resu
         day = row.day.to_owned();
     })
     .await?;
-    let mut store = Store { db: &mut tx, owner, by, rev, changed: false, now, day };
+    let mut store = Store { db: &mut tx, owner, by, rev, changed: false, cleanup: Vec::new(), now, day };
     let event = match name {
         "get_guide" => guide::get(&mut store, &args).await,
         "update_guide" => guide::update(&mut store, &args).await,
@@ -321,6 +325,7 @@ async fn transact(owner: i64, by: &str, name: &str, read: bool, args: V) -> Resu
         "mark_posted" => drafts::mark(&mut store, &args).await,
         "reconcile_drafts" => drafts::reconcile(&mut store, &args).await,
         "delete_draft" => drafts::delete(&mut store, &args).await,
+        "remove_media" => drafts::remove_media(&mut store, &args).await,
         "add_targets" => targets::add(&mut store, &args).await,
         "list_targets" => targets::list(&mut store, &args).await,
         "get_target" => targets::get(&mut store, &args).await,
@@ -332,8 +337,13 @@ async fn transact(owner: i64, by: &str, name: &str, read: bool, args: V) -> Resu
         _ => unreachable!("registered tool"),
     };
     let changed = store.changed;
+    let cleanup = store.cleanup;
     if event.is_ok() && (read || changed) {
         web::finish(tx, changed).await?;
+        drop(db);
+        for id in cleanup {
+            crate::files::clean_removed(&id).await;
+        }
     } else {
         tx.rollback().await?;
     }

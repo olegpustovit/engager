@@ -3,7 +3,13 @@ use super::{
     similarity::{alike, trim},
     site,
 };
-use crate::db::docs as sql;
+use crate::{
+    db::docs as sql,
+    docs, files, partial_upload,
+    upload_link::{self, Link},
+};
+use mote_pg as pg;
+use std::collections::HashSet;
 
 fn brief(id: &str, body: &V) -> V {
     let mut brief = V::object([
@@ -13,7 +19,7 @@ fn brief(id: &str, body: &V) -> V {
         ("note", body.s("note").into()),
         ("written_by", body.get("by").clone()),
         ("edited_by_user", body.get("edited").truthy().into()),
-        ("media", body.a("media").len().into()),
+        ("media", media(body)),
         ("created", body.get("created").clone()),
         ("updated", body.get("updated").clone()),
     ]);
@@ -24,6 +30,22 @@ fn brief(id: &str, body: &V) -> V {
         brief.set("url", body.s("url"));
     }
     brief
+}
+
+fn media(body: &V) -> V {
+    V::Array(
+        body.a("media")
+            .iter()
+            .map(|item| {
+                V::object([
+                    ("id", item.get("id").clone()),
+                    ("name", item.get("name").clone()),
+                    ("type", item.get("type").clone()),
+                    ("added_by", item.get("by").string().unwrap_or("me").into()),
+                ])
+            })
+            .collect(),
+    )
 }
 
 async fn draft_or(store: &mut Store<'_>, id: &str) -> Result<Doc> {
@@ -296,6 +318,7 @@ pub async fn reconcile(store: &mut Store<'_>, args: &V) -> Result<V> {
                         ("id", d.id.as_str().into()),
                         ("similarity", rounded(score)),
                         ("text", d.body.get("text").clone()),
+                        ("media", media(&d.body)),
                     ])
                 })
                 .collect::<Vec<_>>();
@@ -313,6 +336,117 @@ pub async fn delete(store: &mut Store<'_>, args: &V) -> Result<V> {
     if (d.s("by") == "me" || d.get("edited").truthy()) && !args.get("user_asked").truthy() {
         return Err(fix("The user worked on this draft. Delete it only if they asked you to."));
     }
+    let media = d.a("media");
+    if media.iter().any(|item| item.s("by").is_empty()) && !args.get("user_asked").truthy() {
+        return Err(fix("The user added media to this draft. Delete it only if they asked you to."));
+    }
     store.delete("drafts", id).await?;
+    for item in media {
+        remove_unused(store, item.s("id")).await?;
+    }
     Ok(V::object([("deleted", id.into()), ("text", d.get("text").clone())]))
+}
+
+async fn remove_unused(store: &mut Store<'_>, id: &str) -> Result<()> {
+    if files::remove_unused(store.db, store.owner, id).await? {
+        store.cleanup.push(id.to_owned());
+    }
+    Ok(())
+}
+
+pub async fn remove_media(store: &mut Store<'_>, args: &V) -> Result<V> {
+    let (draft, id) = (args.s("draft"), args.s("id"));
+    let mut body = draft_or(store, draft).await?.body;
+    let items = body.a("media");
+    if !items.iter().any(|item| item.s("id") == id) {
+        return Err(fix("That file is not attached to this draft."));
+    }
+    if items.iter().any(|item| item.s("id") == id && item.s("by").is_empty()) && !args.get("user_asked").truthy() {
+        return Err(fix("The user added this file. Remove it only if they asked you to."));
+    }
+    let mut updated = None;
+    sql::updated_after(store.db, body.s("updated"), |row| updated = Some(row.now.to_owned())).await?;
+    let patch = V::object([
+        ("media", V::Array(items.iter().filter(|item| item.s("id") != id).cloned().collect())),
+        ("updated", updated.unwrap_or_else(|| store.now.clone()).into()),
+    ]);
+    store.patch("drafts", draft, &patch).await?;
+    body.overlay(patch);
+    remove_unused(store, id).await?;
+    Ok(V::object([("removed", id.into()), ("draft", brief(draft, &body))]))
+}
+
+pub async fn add_media(owner: i64, by: &str, args: &V) -> Result<V> {
+    const INLINE_LIMIT: usize = 1 << 20;
+    let draft = args.s("draft");
+    let mut db = pg::get().await?;
+    let posted = if docs::valid_id(draft) { files::draft_status(&mut db, owner, draft).await? } else { None };
+    match posted {
+        None => return Err(fix("There is no draft with that id. Call list_drafts for current ids.")),
+        Some(true) => return Err(fix("That draft is already posted. Create a new one.")),
+        Some(false) => {}
+    }
+    let mut seen = HashSet::new();
+    let (mut uploads, mut inline, mut attached) = (Vec::new(), Vec::new(), Vec::new());
+    let mut inline_bytes = 0;
+    for item in args.a("files") {
+        let client_id = item.s("id");
+        if client_id.is_empty() || !seen.insert(client_id) {
+            return Err(fix("Give each file a distinct, nonempty id."));
+        }
+        let original = item.s("name");
+        if original.contains(char::is_control) {
+            return Err(fix("A file name cannot contain control characters."));
+        }
+        let name = mote_files::clean_name(original);
+        let Some(ctype) = files::extension_type(&name) else {
+            return Err(fix(format!("The file name needs a supported extension. Use {}.", files::extensions())));
+        };
+        let declared = item.s("mimeType");
+        let ctype = match declared {
+            "" | "application/octet-stream" => ctype,
+            "video/x-m4v" if ctype == "video/mp4" => ctype,
+            _ if declared.eq_ignore_ascii_case(ctype) => ctype,
+            _ => return Err(fix("The MIME type does not match the file name extension.")),
+        };
+        let size = item.get("size").int().expect("validated size");
+        let link = Link::new(files::new_id(&mut db).await?, owner, draft, size, ctype, name, by);
+        if let Some(data) = item.get("data").string() {
+            if !ctype.starts_with("image/") || ctype == "image/svg+xml" {
+                return Err(fix("Only small raster pictures can be sent inline. Omit data to get an upload link."));
+            }
+            inline_bytes += size as usize;
+            if inline_bytes > INLINE_LIMIT || data.len() > (size as usize).div_ceil(3) * 4 {
+                return Err(fix("Inline pictures can use at most 1 MiB per call."));
+            }
+            let bytes = upload_link::decode(data, true)
+                .filter(|bytes| bytes.len() as i64 == size)
+                .ok_or_else(|| fix("Inline data must be base64 with the declared byte size."))?;
+            if !partial_upload::matches_type(ctype, &bytes) {
+                return Err(fix("The file contents do not match its type."));
+            }
+            attached.push(V::object([
+                ("id", link.id.as_str().into()),
+                ("name", link.name.as_str().into()),
+                ("type", ctype.into()),
+                ("added_by", by.into()),
+            ]));
+            inline.push((link, bytes));
+        } else {
+            let mut entry = link.descriptor(&mut db, Some(original)).await?;
+            entry.set("fileId", client_id);
+            uploads.push(entry);
+        }
+    }
+    drop(db);
+    if let Some(error) = files::inline_media(owner, draft, by, inline).await? {
+        let message = match error {
+            files::Saved::Quota => "Your files can use at most 10 GB.",
+            files::Saved::DraftGone => "That draft was deleted. Call list_drafts for current ids.",
+            files::Saved::Posted => "That draft is already posted. Create a new one.",
+            _ => unreachable!(),
+        };
+        return Err(fix(message));
+    }
+    Ok(V::object([("uploads", uploads.into()), ("attached", attached.into())]))
 }

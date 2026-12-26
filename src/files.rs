@@ -1,30 +1,36 @@
 use crate::{
+    agent::value::Value as V,
     app,
     db::{docs as documents, files as sql},
+    docs,
+    partial_upload::Partial,
+    upload_link::Link,
     web,
 };
 use mote::{
     http::{Ctx, Reply, Req},
-    json as j, log, rt, upload,
+    log, rt, upload,
 };
-use mote_files::{Show, clean_name};
+use mote_files::{Save, Show, clean_name};
 use mote_pg as pg;
 use std::{io, time::Duration};
 
-pub const FILE_BYTES: u64 = 20 << 20;
-const USER_BYTES: i64 = 1 << 30;
+pub const FILE_BYTES: u64 = 1 << 30;
+pub const SINGLE_BYTES: u64 = 95 << 20;
+pub const PART_BYTES: u64 = 32 << 20;
+const USER_BYTES: i64 = 10 << 30;
 
-async fn new_id(db: &mut pg::Pg) -> Result<String, pg::Error> {
+pub async fn new_id(db: &mut pg::Pg) -> Result<String, pg::Error> {
     let mut id = None;
     documents::new_id(db, |row| id = Some(row.id.to_owned())).await?;
     id.ok_or_else(web::missing_row)
 }
 
-fn file_id(id: &str) -> bool {
+pub fn file_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn mime(raw: &str) -> Option<String> {
+pub fn mime(raw: &str) -> Option<String> {
     let raw = raw.split(';').next()?.trim();
     let (main, sub) = raw.split_once('/')?;
     if !(1..=100).contains(&sub.len())
@@ -69,6 +75,276 @@ fn inline(ctype: &str) -> Option<&'static str> {
     })
 }
 
+const TYPES: &[(&str, &[&str])] = &[
+    ("image/png", &["png"]),
+    ("image/apng", &["apng"]),
+    ("image/jpeg", &["jpg", "jpeg", "jpe", "jfif"]),
+    ("image/gif", &["gif"]),
+    ("image/webp", &["webp"]),
+    ("image/avif", &["avif"]),
+    ("image/heic", &["heic"]),
+    ("image/heif", &["heif"]),
+    ("image/bmp", &["bmp"]),
+    ("image/tiff", &["tif", "tiff"]),
+    ("image/x-icon", &["ico"]),
+    ("image/svg+xml", &["svg"]),
+    ("video/mp4", &["mp4", "m4v"]),
+    ("video/quicktime", &["mov", "qt"]),
+    ("video/webm", &["webm"]),
+    ("video/ogg", &["ogv"]),
+    ("video/mpeg", &["mpeg", "mpg"]),
+    ("video/x-matroska", &["mkv"]),
+    ("video/x-msvideo", &["avi"]),
+    ("video/3gpp", &["3gp"]),
+    ("video/3gpp2", &["3g2"]),
+    ("video/mp2t", &["ts", "mts", "m2ts"]),
+    ("application/pdf", &["pdf"]),
+];
+
+pub fn extension_type(name: &str) -> Option<&'static str> {
+    let (base, ext) = name.rsplit_once('.')?;
+    if base.is_empty() {
+        return None;
+    }
+    TYPES.iter().find(|(_, exts)| exts.iter().any(|e| ext.eq_ignore_ascii_case(e))).map(|&(ty, _)| ty)
+}
+
+pub fn extensions() -> String {
+    TYPES.iter().flat_map(|&(_, exts)| exts.iter().copied()).collect::<Vec<_>>().join(", ")
+}
+
+async fn receive(c: &mut Ctx) -> Result<(Save, i64), Reply> {
+    if c.upload.len().is_some_and(|n| n > SINGLE_BYTES) {
+        return Err(disk_error(c, &io::ErrorKind::FileTooLarge.into()));
+    }
+    let mut file = app().files.create(c.upload.len()).await.map_err(|e| disk_error(c, &e))?;
+    let bytes = file.copy(&mut c.upload).await.map_err(|e| disk_error(c, &e))?;
+    Ok((file, bytes as i64))
+}
+
+pub async fn draft_status(db: &mut pg::Pg, owner: i64, draft: &str) -> Result<Option<bool>, pg::Error> {
+    let mut posted = None;
+    sql::draft(db, owner, draft, |row| posted = Some(row.posted)).await?;
+    Ok(posted)
+}
+
+pub struct Receipt {
+    pub bytes: i64,
+    updated: String,
+}
+
+pub async fn receipt(db: &mut pg::Pg, link: &Link) -> Result<Option<Receipt>, pg::Error> {
+    let prefix = link.receipt_prefix();
+    let mut result = None;
+    sql::receipt(db, &prefix, |row| {
+        if let Some((bytes, updated)) = row.id[prefix.len() + 1..].split_once(':')
+            && let Ok(bytes) = bytes.parse()
+        {
+            result = Some(Receipt { bytes, updated: updated.to_owned() });
+        }
+    })
+    .await?;
+    Ok(result)
+}
+
+pub enum Saved {
+    Done(String, Receipt),
+    Quota,
+    DraftGone,
+    Posted,
+    Expired,
+}
+
+pub async fn save(
+    owner: i64,
+    name: &str,
+    ctype: &str,
+    file: Source<'_>,
+    bytes: i64,
+    link: Option<&Link>,
+) -> Result<Saved, pg::Error> {
+    let mut db = pg::get().await?;
+    let id = match link {
+        Some(link) => link.id.clone(),
+        None => new_id(&mut db).await?,
+    };
+    // Reserve the name before it can appear on disk. A killed uploader leaves this record.
+    if let Some(link) = link {
+        let mut tx = db.transaction().await?;
+        documents::lock(&mut tx, owner, |_| {}).await?;
+        if let Some(saved) = receipt(&mut tx, link).await? {
+            tx.commit().await?;
+            return Ok(Saved::Done(id, saved));
+        }
+        sql::reserve(&mut tx, &id).await?;
+        tx.commit().await?;
+    } else {
+        sql::reserve(&mut db, &id).await?;
+    }
+    let mut tx = db.transaction().await?;
+    let draft = link.filter(|link| !link.draft.is_empty());
+    let rev = if draft.is_some() {
+        docs::bump(&mut tx, owner).await?
+    } else {
+        documents::lock(&mut tx, owner, |_| {}).await?;
+        0
+    };
+    let (result, attached) = async {
+        if let Some(link) = link {
+            if link.expired() {
+                return Ok((Saved::Expired, false));
+            }
+            if let Some(saved) = receipt(&mut tx, link).await? {
+                return Ok((Saved::Done(id.clone(), saved), false));
+            }
+        }
+        if let Some(link) = draft {
+            match draft_status(&mut tx, owner, &link.draft).await? {
+                None => return Ok((Saved::DraftGone, false)),
+                Some(true) => return Ok((Saved::Posted, false)),
+                Some(false) => {}
+            }
+        }
+        if sql::claim(&mut tx, &id, |_| {}).await? == 0 {
+            return Err(web::missing_row());
+        }
+        let key = link.map(Link::partial_key).unwrap_or_default();
+        if !has_quota(&mut tx, owner, &key, bytes).await? {
+            return Ok((Saved::Quota, false));
+        }
+        sql::add(&mut tx, &id, owner, name, ctype, bytes).await?;
+        let mut updated = String::new();
+        if let Some(link) = draft {
+            updated = attach(&mut tx, owner, &link.draft, rev, vec![media_item(&id, name, ctype, &link.by)]).await?;
+        }
+        if let Some(link) = link {
+            let key = format!("{}:{bytes}:{updated}", link.receipt_prefix());
+            sql::remember(&mut tx, &key, link.expires).await?;
+        }
+        match file {
+            Source::Plain(file) => {
+                file.commit(&id).await?;
+            }
+            Source::Partial(file) => {
+                file.publish().await?;
+                sql::clear(&mut tx, &key).await?;
+                sql::unlink_partial(&mut tx, &format!("unlink:{id}")).await?;
+            }
+        }
+        sql::clear(&mut tx, &id).await?;
+        Ok::<_, pg::Error>((Saved::Done(id, Receipt { bytes, updated }), true))
+    }
+    .await?;
+    if attached {
+        web::finish(tx, draft.is_some()).await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(result)
+}
+
+pub fn answer(c: &mut Ctx, id: &str, ctype: &str, saved: Receipt, link: Option<&Link>) -> Reply {
+    let mut body = V::object([("id", id.into()), ("contentType", ctype.into()), ("sizeBytes", saved.bytes.into())]);
+    if let Some(link) = link {
+        body.set("draft", link.draft.as_str());
+        body.set("updated", saved.updated);
+    }
+    body.write(&mut c.out);
+    web::json(200)
+}
+
+pub fn bad_link(c: &mut Ctx) -> Reply {
+    web::error(c, 403, "upload_link", "This upload link is invalid or expired. Call add_media again.")
+}
+
+fn media_item(id: &str, name: &str, ctype: &str, by: &str) -> V {
+    let mut media = V::object([("id", id.into()), ("type", ctype.into()), ("name", name.into())]);
+    if !by.is_empty() {
+        media.set("by", by);
+    }
+    media
+}
+
+async fn attach(db: &mut pg::Pg, owner: i64, draft: &str, rev: i64, items: Vec<V>) -> Result<String, pg::Error> {
+    let mut updated = None;
+    sql::attach(db, owner, draft, &V::Array(items).as_json(), rev, |row| updated = Some(row.updated.to_owned()))
+        .await?;
+    updated.ok_or_else(web::missing_row)
+}
+
+pub async fn inline_media(
+    owner: i64,
+    draft: &str,
+    by: &str,
+    items: Vec<(Link, Vec<u8>)>,
+) -> Result<Option<Saved>, pg::Error> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let mut staged = Vec::new();
+    for (link, bytes) in items {
+        let mut file = app().files.create(Some(link.size as u64)).await?;
+        file.write(&bytes).await?;
+        staged.push((link, file));
+    }
+    let mut db = pg::get().await?;
+    for (link, _) in &staged {
+        sql::reserve(&mut db, &link.id).await?;
+    }
+    let mut tx = db.transaction().await?;
+    let rev = docs::bump(&mut tx, owner).await?;
+    match draft_status(&mut tx, owner, draft).await? {
+        None => return Ok(Some(Saved::DraftGone)),
+        Some(true) => return Ok(Some(Saved::Posted)),
+        Some(false) => {}
+    }
+    if !has_quota(&mut tx, owner, "", staged.iter().map(|(link, _)| link.size).sum()).await? {
+        return Ok(Some(Saved::Quota));
+    }
+    let mut media = Vec::new();
+    for (link, _) in &staged {
+        if sql::claim(&mut tx, &link.id, |_| {}).await? == 0 {
+            return Err(web::missing_row());
+        }
+        sql::add(&mut tx, &link.id, owner, &link.name, &link.ctype, link.size).await?;
+        media.push(media_item(&link.id, &link.name, &link.ctype, by));
+    }
+    attach(&mut tx, owner, draft, rev, media).await?;
+    for (link, file) in staged {
+        file.commit(&link.id).await?;
+        sql::clear(&mut tx, &link.id).await?;
+    }
+    web::finish(tx, true).await?;
+    Ok(None)
+}
+
+pub enum Source<'a> {
+    Plain(Save),
+    Partial(&'a Partial),
+}
+
+pub async fn has_quota(db: &mut pg::Pg, owner: i64, exclude: &str, size: i64) -> Result<bool, pg::Error> {
+    let mut usage = 0;
+    let mut pending = 0;
+    sql::usage(db, owner, |row| usage = row.bytes).await?;
+    sql::pending_usage(db, &format!("partial:{owner}"), exclude, |row| pending = row.bytes).await?;
+    Ok(usage.saturating_add(pending).saturating_add(size) <= USER_BYTES)
+}
+
+pub fn save_error(c: &mut Ctx, result: Result<Saved, pg::Error>) -> Reply {
+    match result {
+        Ok(Saved::Quota) => web::error(c, 413, "file_quota", "Your files can use at most 10 GB."),
+        Ok(Saved::DraftGone) => {
+            web::error(c, 409, "draft_gone", "That draft was deleted. Call list_drafts for current ids.")
+        }
+        Ok(Saved::Posted) => web::error(c, 409, "draft_posted", "That draft is already posted. Create a new one."),
+        Ok(Saved::Expired) => bad_link(c),
+        Ok(Saved::Done(_, _)) => unreachable!(),
+        Err(pg::Error::Io(e)) => disk_error(c, &e),
+        Err(e) => docs::failed(c, e),
+    }
+}
+
 pub async fn upload(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     let Some(ctype) = r.header("content-type").and_then(mime) else {
         return web::error(c, 415, "file_type", "Choose an image, a video or a PDF.");
@@ -76,75 +352,19 @@ pub async fn upload(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     let Some(name) = r.header("x-file-name").and_then(|s| web::decode(s, false)) else {
         return web::error(c, 400, "file_name", "Send a percent-encoded file name.");
     };
-    let name = clean_name(&name);
-    if c.upload.len().is_some_and(|n| n > FILE_BYTES) {
-        return web::error(c, 413, "file_size", "A file can be at most 20 MB.");
-    }
-    let dir = &app().files;
-    let mut file = match dir.create(c.upload.len()).await {
-        Ok(file) => file,
-        Err(e) => return disk_error(c, &e),
+    let (file, bytes) = match receive(c).await {
+        Ok(parts) => parts,
+        Err(reply) => return reply,
     };
-    let mut bytes = 0;
-    loop {
-        let chunk = match c.upload.next().await {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
-            Err(e) => return disk_error(c, &e),
-        };
-        bytes += chunk.len() as i64;
-        if bytes > FILE_BYTES as i64 {
-            return web::error(c, 413, "file_size", "A file can be at most 20 MB.");
-        }
-        if let Err(e) = file.write(chunk).await {
-            return disk_error(c, &e);
-        }
-    }
-    let added = async {
-        let mut db = pg::get().await?;
-        let id = new_id(&mut db).await?;
-        // Reserve the name before it can appear on disk. A killed uploader leaves this record.
-        sql::reserve(&mut db, &id).await?;
-        let mut tx = db.transaction().await?;
-        if sql::claim(&mut tx, &id, |_| {}).await? == 0 {
-            tx.rollback().await?;
-            return Err(web::missing_row());
-        }
-        documents::lock(&mut tx, owner, |_| {}).await?;
-        let mut usage = 0;
-        sql::usage(&mut tx, owner, |row| usage = row.bytes).await?;
-        if usage + bytes > USER_BYTES {
-            sql::clear(&mut tx, &id).await?;
-            tx.commit().await?;
-            return Ok(None);
-        }
-        sql::add(&mut tx, &id, owner, &name, &ctype, bytes).await?;
-        file.commit(&id).await?;
-        sql::clear(&mut tx, &id).await?;
-        tx.commit().await?;
-        Ok(Some(id))
-    }
-    .await;
-    match added {
-        Ok(Some(id)) => {
-            c.out.extend_from_slice(b"{\"id\":");
-            j::str(&mut c.out, id.as_bytes());
-            c.out.extend_from_slice(b",\"contentType\":");
-            j::str(&mut c.out, ctype.as_bytes());
-            c.out.extend_from_slice(b",\"sizeBytes\":");
-            j::num(&mut c.out, bytes, 1);
-            c.out.push(b'}');
-            web::json(200)
-        }
-        Ok(None) => web::error(c, 413, "file_quota", "Your files can use at most 1 GB."),
-        Err(pg::Error::Io(e)) => disk_error(c, &e),
-        Err(e) => web::internal(c, e),
+    match save(owner, &clean_name(&name), &ctype, Source::Plain(file), bytes, None).await {
+        Ok(Saved::Done(id, saved)) => answer(c, &id, &ctype, saved, None),
+        result => save_error(c, result),
     }
 }
 
-fn disk_error(c: &mut Ctx, e: &io::Error) -> Reply {
+pub fn disk_error(c: &mut Ctx, e: &io::Error) -> Reply {
     match upload::status(e) {
-        413 => web::error(c, 413, "file_size", "A file can be at most 20 MB."),
+        413 => web::error(c, 413, "file_size", "A file can be at most 95 MB."),
         400 => web::error(c, 400, "file", "The upload was incomplete."),
         408 => web::error(c, 408, "file_timeout", "The upload timed out. Try again."),
         507 => web::error(c, 507, "storage", "There is no space for this file."),
@@ -178,16 +398,33 @@ pub async fn delete(owner: i64, id: &str, c: &mut Ctx) -> Reply {
     if !file_id(id) {
         return web::not_found(c);
     }
-    let removed = async { sql::remove(&mut *pg::get().await?, owner, id, |_| {}).await }.await;
+    let removed = async {
+        let mut db = pg::get().await?;
+        let mut tx = db.transaction().await?;
+        documents::lock(&mut tx, owner, |_| {}).await?;
+        let removed = remove_unused(&mut tx, owner, id).await?;
+        tx.commit().await?;
+        Ok(removed)
+    }
+    .await;
     match removed {
-        Ok(0) => web::const_json(200, b"{}"),
-        Ok(_) => {
-            if let Err(e) = clean(Some(id)).await {
-                return web::internal(c, e);
+        Ok(removed) => {
+            if removed {
+                clean_removed(id).await;
             }
             web::const_json(200, b"{}")
         }
         Err(e) => web::internal(c, e),
+    }
+}
+
+pub async fn remove_unused(db: &mut pg::Pg, owner: i64, id: &str) -> Result<bool, pg::Error> {
+    Ok(file_id(id) && sql::remove(db, owner, id, |_| {}).await? != 0)
+}
+
+pub async fn clean_removed(id: &str) {
+    if let Err(e) = clean(Some(id)).await {
+        web::log_database(&e);
     }
 }
 
@@ -201,17 +438,33 @@ async fn clean(requested: Option<&str>) -> Result<bool, pg::Error> {
         sql::due(&mut tx, |row| due = Some(row.id.to_owned())).await?;
     }
     if let Some(id) = &due {
-        match app().files.remove(id).await {
-            Ok(()) => sql::clear(&mut tx, id).await?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => sql::clear(&mut tx, id).await?,
-            Err(_) => {
-                log::event("error", "file cleanup deferred", &[]);
-                sql::retry(&mut tx, id).await?;
+        if id.starts_with("upload:") {
+            sql::clear(&mut tx, id).await?;
+        } else if let Some(file) =
+            id.strip_prefix("unlink:").or_else(|| id.strip_prefix("partial:").and_then(|tail| tail.split(':').nth(1)))
+        {
+            match app().partials.clean(file).await {
+                Ok(true) => sql::clear(&mut tx, id).await?,
+                Ok(false) | Err(_) => sql::retry(&mut tx, id).await?,
             }
+        } else {
+            remove_from_disk(&mut tx, id).await?;
         }
     }
     tx.commit().await?;
     Ok(due.is_some())
+}
+
+async fn remove_from_disk(db: &mut pg::Pg, id: &str) -> Result<(), pg::Error> {
+    match app().files.remove(id).await {
+        Ok(()) => sql::clear(db, id).await?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => sql::clear(db, id).await?,
+        Err(_) => {
+            log::event("error", "file cleanup deferred", &[]);
+            sql::retry(db, id).await?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn cleanup() {

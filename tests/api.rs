@@ -465,10 +465,10 @@ fn serial_uploads_and_ranges_are_private_and_limited() {
     assert!(attach.header("content-disposition").starts_with("attachment;"));
     assert!(!attach.header("content-disposition").contains(".."));
     let mut oversize = app.connect();
-    write!(oversize, "POST /api/files HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\n{alice}content-type: image/png\r\nx-file-name: a.png\r\nexpect: 100-continue\r\ncontent-length: 20971521\r\n\r\n").unwrap();
+    write!(oversize, "POST /api/files HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\n{alice}content-type: image/png\r\nx-file-name: a.png\r\nexpect: 100-continue\r\ncontent-length: 99614721\r\n\r\n").unwrap();
     Answer::read(oversize).ok(413);
-    db.sql("INSERT INTO files (id, owner, name, ctype, bytes) SELECT 'quota-' || s, 2, 'fill', 'image/png', 20971520 FROM generate_series(1,51) s");
-    upload(&bob, "image/png", "over.png", &"x".repeat(5 << 20)).ok(413);
+    db.sql("INSERT INTO files (id, owner, name, ctype, bytes) VALUES ('quota', 2, 'fill', 'image/png', 10737418240)");
+    upload(&bob, "image/png", "over.png", "x").ok(413);
     drop(app);
     let app = App::start(&db);
     assert_eq!(app.send("GET", &url, &alice, "").ok(200).body, "<svg></svg>");
@@ -597,7 +597,7 @@ fn serial_oauth_connections_and_mcp_tools_are_owner_scoped() {
         true
     })
     .unwrap();
-    assert_eq!(count, 17);
+    assert_eq!(count, 19);
     assert!(tools.body.contains(r#""name":"list_edits""#));
     let skills = app.rpc(&token, "skills/list", "{}").ok(200);
     assert!(
@@ -1646,4 +1646,133 @@ fn ai_http_errors_have_only_a_code() {
     }
     assert_eq!(app.send("PUT", "/api/ai/key", &alice, "{}").ok(400).body, r#"{"error":"ai_key"}"#);
     assert_eq!(app.send("POST", "/api/ai", &alice, "{}").ok(400).body, r#"{"error":"prompt"}"#);
+}
+
+const TUS: &str = "tus-resumable: 1.0.0\r\n";
+
+fn media_link(app: &App, token: &str, draft: &str, name: &str, size: usize) -> (String, String) {
+    let answer = app
+        .call(
+            token,
+            "add_media",
+            &format!(r#"{{"draft":"{draft}","files":[{{"id":"local","name":{},"size":{size}}}]}}"#, quoted(name)),
+        )
+        .ok(200);
+    let item = objects(tool_data(&answer), "uploads")[0];
+    assert_eq!(string(item, "fileId"), "local");
+    assert_eq!(string(item, "credentials"), "omit");
+    let url = string(item, "url");
+    (url.strip_prefix(PUBLIC).unwrap().to_owned(), string(item, "command"))
+}
+
+fn media_patch(app: &App, path: &str, offset: usize, body: &str) -> Answer {
+    app.send(
+        "PATCH",
+        path,
+        &format!("{TUS}content-type: application/offset+octet-stream\r\nupload-offset: {offset}\r\n"),
+        body,
+    )
+}
+
+fn media_offset(app: &App, path: &str) -> usize {
+    app.send("HEAD", path, TUS, "").ok(200).header("upload-offset").parse().unwrap()
+}
+
+#[test]
+fn serial_agent_media_upload_attaches_once_notifies_and_stays_removed() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let (owner, other) = (db.account(1), db.account(2));
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    let (_, other_token, _) = connect_agent(&app, &other, "Other");
+    let original = r#"{"plat":"x","status":"draft","text":"An invented post","by":"Media Agent","edited":false,"was":{"text":"An earlier draft"}}"#;
+    app.doc("PUT", "drafts/first", &owner, original).ok(200);
+    let rev = number(&app.sync(&owner, 0).body, "rev");
+    let data = "0000ftypisom123456789";
+    let (path, command) = media_link(&app, &token, "first", "lé clip's.mov", data.len());
+    assert!(command.contains("'lé clip'\\''s.mov'"));
+    assert_eq!(number(&app.sync(&owner, 0).body, "rev"), rev);
+    let bad = app
+        .call(&other_token, "add_media", r#"{"draft":"first","files":[{"id":"f","name":"f.png","size":8}]}"#)
+        .ok(200);
+    assert!(tool_error(&bad).contains("no draft"));
+    let bad =
+        app.call(&token, "add_media", r#"{"draft":"first","files":[{"id":"f","name":"f.exe","size":8}]}"#).ok(200);
+    assert!(tool_error(&bad).contains("mp4"));
+    let mut invalid = app.connect();
+    write!(invalid, "PUT {path}a HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\nexpect: 100-continue\r\ncontent-length: 99\r\n\r\n").unwrap();
+    assert!(Answer::read(invalid).ok(403).body.contains("add_media"));
+    let mut events = BufReader::new(app.open("GET", "/api/events", &owner, b""));
+    let next_event = |events: &mut BufReader<TcpStream>| {
+        loop {
+            let mut line = String::new();
+            assert_ne!(events.read_line(&mut line).unwrap(), 0);
+            if let Some(rev) = line.strip_prefix("data: ") {
+                break rev.trim().parse::<i64>().unwrap();
+            }
+        }
+    };
+    assert_eq!(next_event(&mut events), rev);
+    let uploaded =
+        app.send("PUT", &path, "content-type: text/plain\r\norigin: https://elsewhere.test\r\n", data).ok(200);
+    let id = string(&uploaded.body, "id");
+    let blob = format!("/_blob/{id}");
+    assert_eq!(next_event(&mut events), rev + 1);
+    assert_eq!(uploaded.headers("access-control-allow-origin").count(), 0);
+    assert_eq!(string(&uploaded.body, "contentType"), "video/quicktime");
+    assert_eq!(app.send("GET", &blob, &owner, "").ok(200).body, data);
+    assert_eq!(app.send("GET", &blob, &format!("{owner}range: bytes=4-7\r\n"), "").ok(206).body, "ftyp");
+    app.send("GET", &blob, &other, "").ok(404);
+    let listed = app.call(&token, "list_drafts", "{}").ok(200);
+    let draft = objects(tool_data(&listed), "drafts")[0];
+    let media = objects(draft, "media")[0];
+    assert_eq!(string(media, "id"), id);
+    assert_eq!(string(media, "added_by"), "Media Agent");
+    assert!(matches!(field(draft, "edited_by_user"), Val::Bool(false)));
+    let synced = app.sync(&owner, rev);
+    assert!(synced.body.contains("An earlier draft") && synced.body.contains(&id));
+    assert_eq!(app.send("PUT", &path, "", "retry").ok(200).body, uploaded.body);
+    let remove = format!(r#"{{"draft":"first","id":"{id}"}}"#);
+    let removed = app.call(&token, "remove_media", &remove).ok(200);
+    assert_eq!(string(tool_data(&removed), "removed"), id);
+    assert_eq!(app.send("PUT", &path, "", data).ok(200).body, uploaded.body);
+    app.send("GET", &blob, &owner, "").ok(404);
+    assert_eq!(number(&app.sync(&owner, 0).body, "rev"), rev + 2);
+}
+
+#[test]
+fn serial_tus_resumes_after_a_disconnect_and_restart_and_excludes_other_writers() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    app.doc("PUT", "drafts/movie", &owner, r#"{"plat":"x","status":"draft","text":"A movie"}"#).ok(200);
+    let data = "0000ftypisom123456789";
+    let (path, _) = media_link(&app, &token, "movie", "movie.mp4", data.len());
+    assert_eq!(app.send("OPTIONS", "/upload", "", "").ok(204).header("tus-version"), "1.0.0");
+    assert_eq!(media_offset(&app, &path), 0);
+    assert_eq!(media_patch(&app, &path, 4, "bad").ok(409).header("upload-offset"), "0");
+    assert_eq!(media_patch(&app, &path, 0, &data[..4]).ok(204).header("upload-offset"), "4");
+    let mut socket = app.connect();
+    write!(socket, "PATCH {path} HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\n{TUS}content-type: application/offset+octet-stream\r\nupload-offset: 4\r\ncontent-length: 8\r\n\r\n{}", &data[4..7]).unwrap();
+    let start = Instant::now();
+    while media_offset(&app, &path) != 7 {
+        assert!(start.elapsed() < Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    media_patch(&app, &path, 7, "x").ok(423);
+    socket.shutdown(std::net::Shutdown::Write).unwrap();
+    Answer::read(socket).ok(400);
+    assert_eq!(media_offset(&app, &path), 7);
+    drop(app);
+    let app = App::start(&db);
+    assert_eq!(media_offset(&app, &path), 7);
+    media_patch(&app, &path, 7, &data[7..12]).ok(204);
+    media_patch(&app, &path, 12, &data[12..]).ok(204);
+    assert_eq!(media_offset(&app, &path), data.len());
+    let replay = app.send("PUT", &path, "", data).ok(200);
+    let blob = format!("/_blob/{}", string(&replay.body, "id"));
+    let got = app.send("GET", &blob, &owner, "").ok(200);
+    assert_eq!(got.header("content-type"), "video/mp4");
+    assert_eq!(mote_pg::sha256(got.body.as_bytes()), mote_pg::sha256(data.as_bytes()));
 }

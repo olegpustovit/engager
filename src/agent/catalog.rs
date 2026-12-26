@@ -5,7 +5,7 @@ const WRITE: Hints = Hints { read_only: false, destructive: false, idempotent: f
 const IDEMPOTENT: Hints = Hints { idempotent: true, ..WRITE };
 const DESTRUCTIVE: Hints = Hints { destructive: true, ..WRITE };
 
-pub static TOOLS: [Tool; 17] = [
+pub static TOOLS: [Tool; 19] = [
     Tool {
         name: r#"get_guide"#,
         title: "",
@@ -59,12 +59,32 @@ pub static TOOLS: [Tool; 17] = [
     Tool {
         name: r#"save_draft"#,
         title: "",
-        description: r#"Creates a post draft, or changes one when id is given. It appears in the user's Drafts at once. Plain text with real line breaks, no Markdown. Changes are shown to the user with Undo."#,
+        description: r#"Creates a post draft, or changes one when id is given. It appears in the user's Drafts at once. Plain text with real line breaks, no Markdown. Changes are shown to the user with Undo. Save the draft first, then use add_media and run its upload commands in a shell with curl. LinkedIn takes pictures or one video per post."#,
         input: r#"{"type":"object","properties":{"text":{"type":"string","description":"The whole post"},"platform":{"type":"string","description":"Where it goes","enum":["linkedin","x"]},"note":{"type":"string","description":"One line for the user: where it comes from or what is missing","maxLength":300},"id":{"type":"string","description":"Only to change an existing draft"},"seen":{"type":"string","description":"Required with id: the \"updated\" value you got from list_drafts"}},"required":["text"],"additionalProperties":false}"#,
         output: None,
         hints: WRITE,
         streams: false,
         run: |call| Box::pin(run(call, r#"save_draft"#, WRITE.read_only)),
+    },
+    Tool {
+        name: "add_media",
+        title: "",
+        description: "Add pictures, videos or PDFs to an existing draft. Provide local file names, byte sizes and a distinct id for each file. Run the returned curl commands to attach the files or send small pictures inline as base64.",
+        input: r#"{"type":"object","properties":{"draft":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"id":{"type":"string","maxLength":128},"name":{"type":"string","maxLength":1024},"mimeType":{"type":"string","maxLength":120},"size":{"type":"integer","minimum":1,"maximum":1073741824},"data":{"type":"string","maxLength":1398104}},"required":["id","name","size"],"additionalProperties":false}}},"required":["draft","files"],"additionalProperties":false}"#,
+        output: None,
+        hints: WRITE,
+        streams: false,
+        run: |call| Box::pin(run(call, "add_media", false)),
+    },
+    Tool {
+        name: "remove_media",
+        title: "",
+        description: "Remove a file from a draft. Set user_asked to true only when the user asked you to remove a file they added.",
+        input: r#"{"type":"object","properties":{"draft":{"type":"string"},"id":{"type":"string"},"user_asked":{"type":"boolean"}},"required":["draft","id"],"additionalProperties":false}"#,
+        output: None,
+        hints: DESTRUCTIVE,
+        streams: false,
+        run: |call| Box::pin(run(call, "remove_media", false)),
     },
     Tool {
         name: r#"mark_posted"#,
