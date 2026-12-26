@@ -12,7 +12,7 @@ const agentName=n=>/claude/i.test(n||'')?'Claude':!n||n==='agent'?'an agent':n;
 const clean=s=>String(s).replace(/\r/g,'').replace(/[ \t]+$/gm,'').replace(/\s+$/,'');
 const paras=s=>clean(s).split('\n').map(l=>'<p>'+(l?esc(l).replace(/^ +|  +/g,m=>'\u00a0'.repeat(m.length)):'<br>')+'</p>').join('');
 const plain=(s,pl)=>pl==='linkedin'?clean(s).replace(/^$/gm,'\u00a0'):clean(s);
-function put(s,pl){let got=false;const on=e=>{e.preventDefault();e.stopImmediatePropagation();e.clipboardData.setData('text/plain',plain(s,pl));if(pl==='linkedin')e.clipboardData.setData('text/html',paras(s));got=true};
+function put(s,pl){clip();let got=false;const on=e=>{e.preventDefault();e.stopImmediatePropagation();e.clipboardData.setData('text/plain',plain(s,pl));if(pl==='linkedin')e.clipboardData.setData('text/html',paras(s));got=true};
  document.addEventListener('copy',on,true);let ok=false;try{ok=document.execCommand('copy')}catch{}document.removeEventListener('copy',on,true);if(ok&&got)return Promise.resolve();
  const b=(t,v)=>new Blob([v],{type:t});try{return navigator.clipboard.write([new ClipboardItem({'text/plain':b('text/plain',plain(s,pl)),...(pl==='linkedin'?{'text/html':b('text/html',paras(s))}:{})})])}catch(e){return Promise.reject(e)}}
 function copy(s,el,pl){return put(s,pl).catch(()=>{if(el&&!el.hidden){el.focus();el.select()}toast('Copying is blocked. The text is selected, so copy it yourself.',false)})}

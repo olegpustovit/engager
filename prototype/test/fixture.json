@@ -1,0 +1,568 @@
+[
+ {
+  "path": "targets/$DAY-x-01",
+  "body": {
+   "day": "$DAY",
+   "n": 1,
+   "plat": "x",
+   "name": "Mira Holt",
+   "handle": "miraholt",
+   "role": "Builds developer tools",
+   "fol": 7420,
+   "url": "https://x.com/fictional/status/9000000000000000011",
+   "posted": "$DAY",
+   "text": "Hot take: the best logging library is the one your on-call colleague already understands.",
+   "why": "She writes about on-call work, and you run your own services.",
+   "draft": "Great point! Familiarity is such an underrated feature in tooling. In my experience, the best tools are the ones that get out of your way. What logging library does your team use?",
+   "reply": null,
+   "status": "todo",
+   "summary": "Mira says a familiar logging tool beats a better one that only you know."
+  }
+ },
+ {
+  "path": "targets/$DAY-x-02",
+  "body": {
+   "day": "$DAY",
+   "n": 2,
+   "plat": "x",
+   "name": "Jonas Ferreira",
+   "handle": "jonasferreira",
+   "role": "Runs a small hosting company",
+   "fol": 2315,
+   "url": "https://x.com/fictional/status/9000000000000000012",
+   "posted": "$DAY",
+   "text": "We moved 40 small apps from a managed platform to two plain servers.\n\nBill before: 1,180 a month.\nBill after: 96.\n\nWhat nobody tells you is that the servers are the easy part. The hard part is backups you have really restored, and a deploy that a tired person can undo.\n\nNotes and scripts: https://notes.example.com/two-servers",
+   "why": "You host many small apps on your own servers too.",
+   "draft": "The restore part is so true. I run a set of small apps on one server, and the first restore I tested failed because the database role was missing. How often do you test yours?",
+   "reply": null,
+   "status": "todo",
+   "summary": "Jonas moved 40 apps from a managed platform to two servers and cut the bill from 1,180 to 96 a month. He says tested backups and an easy undo were harder than the servers."
+  }
+ },
+ {
+  "path": "targets/$DAY-x-03",
+  "body": {
+   "day": "$DAY",
+   "n": 3,
+   "plat": "x",
+   "name": "Priya Nandakumar",
+   "handle": "priyanandakumar",
+   "role": "Engineer",
+   "fol": 18200,
+   "url": "https://x.com/fictional/status/9000000000000000013",
+   "posted": "$DAY",
+   "text": "",
+   "why": "Priya shipped a tiny queue for background jobs and shared how it behaves when a worker dies halfway. It is close to the job runner you maintain.",
+   "draft": "Handling the half-finished job is where most small queues fall over. I ended up storing a lease time with each job, so another worker can take it after a crash. Did you go for leases or a heartbeat?",
+   "reply": null,
+   "status": "todo"
+  }
+ },
+ {
+  "path": "targets/$DAY-x-04",
+  "body": {
+   "day": "$DAY",
+   "n": 4,
+   "plat": "x",
+   "name": "Tomasz Lind",
+   "handle": "tomaszlind",
+   "role": "Makes synthesizers",
+   "fol": 940,
+   "url": "https://x.com/fictional/status/9000000000000000014",
+   "posted": "$DAY",
+   "text": "finally 🎛️🔥\n\nthe filter tracks pitch without drifting\n\n👩‍🔬 + ☕ + 3 weeks = ✅",
+   "why": "",
+   "draft": "Three weeks for a stable filter is quick. What fixed the drift in the end, the matching or the temperature?",
+   "reply": null,
+   "status": "todo"
+  }
+ },
+ {
+  "path": "targets/$DAY-x-05",
+  "body": {
+   "day": "$DAY",
+   "n": 5,
+   "plat": "x",
+   "name": "نور الحداد",
+   "handle": "noor",
+   "role": "مهندسة برمجيات",
+   "fol": 5100,
+   "url": "https://x.com/fictional/status/9000000000000000015",
+   "posted": "$DAY",
+   "text": "كتبت أداة صغيرة تقرأ سجلات الخادم وتشرحها بلغة بسيطة.\n\nاستغرق الأمر مني عطلة نهاية أسبوع واحدة، وأصبح فريقي يستخدمها كل يوم.\n\nأهم درس: ابدأ بالسؤال الذي يطرحه الناس فعلًا.",
+   "why": "You also build small tools for your own daily work.",
+   "draft": "Starting from the question people ask is a good way to keep a tool small. Which question came up most in your team?",
+   "reply": null,
+   "status": "todo",
+   "summary": "Noor built a small tool in one weekend that explains server logs in plain language. Her team uses it daily, and her lesson is to start from the question people really ask."
+  }
+ },
+ {
+  "path": "targets/$DAY-x-06",
+  "body": {
+   "day": "$DAY",
+   "n": 6,
+   "plat": "x",
+   "name": "Build Bot Weekly",
+   "handle": "buildbotweekly",
+   "role": "Newsletter",
+   "fol": 31000,
+   "url": "https://x.com/fictional/status/9000000000000000016",
+   "posted": "$DAY",
+   "text": "This identifier broke three of our tools today:\n\nmigrate_customer_subscription_preferences_from_legacy_billing_provider_to_internal_ledger_with_retry_and_audit_logging_enabled_v2_final_really_final\n\nWhat is the longest name in your code?",
+   "why": "",
+   "draft": "The \"really final\" at the end tells the whole story. Ours was a test name that described the bug in full, and it was still easier to find than the short ones.",
+   "reply": null,
+   "status": "todo"
+  }
+ },
+ {
+  "path": "targets/$DAY-linkedin-01",
+  "body": {
+   "day": "$DAY",
+   "n": 1,
+   "plat": "linkedin",
+   "name": "Elena Marchetti",
+   "handle": "elenamarchetti",
+   "role": "Head of Platform at a logistics company",
+   "fol": 12840,
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:9000000000000000051",
+   "posted": "$DAY",
+   "text": "Two years ago I inherited a warehouse system nobody wanted to touch.\n\nIt ran the night shift for eleven depots. It had no tests, one very tired database and a comment at the top that said \"please be careful\". So for the first month I did exactly that. I was careful, and I changed nothing.\n\nThat was the first mistake.\n\nA system you are afraid of does not get safer while you look at it. It only gets older. The people who know why it works leave, the machine under it goes out of support, and every small request turns into a meeting.\n\nSo we tried something else. Every Friday, for one hour, we broke one thing on purpose in a copy of the system and wrote down what happened.\n\nHere is what those Fridays taught us:\n\n1. The scary part was never the code. It was the six spreadsheets around the code. Three of them had formulas that decided which lorry left first, and nobody in engineering had ever seen them.\n\n2. Our alerts told us about machines, not about people. The server could be perfectly healthy while forty pallets stood in the rain, because a label printer had run out of paper.\n\n3. The night shift had already built the product we were planning. It was a whiteboard. It had better information than our dashboard, and it was updated by the person who needed it.\n\n4. Half of our \"must never fail\" list had failed many times. Someone had quietly fixed it by phone. We only learned this because we asked the person with the phone.\n\n5. Small rollbacks are a skill. The first one took us fifty minutes and two arguments. The twentieth took ninety seconds, and nobody looked up from their coffee.\n\nAfter about five months we replaced the first real piece: the part that decides the loading order. We did not do a big launch. For three weeks the new part only wrote down what it would have done, next to what really happened. Every morning Marta from depot four read both lists and circled the lines that made no sense.\n\nShe circled thirty-one lines in the first week.\nNine in the second.\nOne in the third, and that one was a bank holiday.\n\nOnly then did we let it load a lorry.\n\nThe night shift noticed before management did. Someone wrote \"calmer\" on the whiteboard, with no explanation. It is still the best release note I have ever read, and I have a photo of it above my desk to remind me who we build for.\n\nPeople ask me which tools we used. I am happy to talk about them, but I honestly think they matter less than the order we did things in:\n\n→ first make it safe to break\n→ then learn who already fixes it by hand\n→ then run the new thing in silence\n→ and only then switch over\n\nIf you own something old and important, do not start with a rewrite plan. Start with one hour on a Friday and somebody who works nights.\n\nThe comment at the top of the file is still there, by the way. We only changed one word. It now says \"please be curious\".\n\nWhat is the oldest system you still depend on, and who is the person that really keeps it alive?",
+   "why": "She replaces old systems step by step, which is close to how you moved your own services.",
+   "draft": "What an insightful journey! Running the new part in silence for three weeks is a brilliant approach that more teams should consider. I have seen similar results when introducing new systems gradually. How did you convince leadership to invest one hour every Friday?",
+   "reply": null,
+   "status": "todo",
+   "summary": "Elena’s team broke a copy of an old warehouse system for one hour every Friday, and learned that spreadsheets and phone calls kept it alive. They ran the new part in silence for three weeks before it loaded a lorry."
+  }
+ },
+ {
+  "path": "targets/$DAY-linkedin-02",
+  "body": {
+   "day": "$DAY",
+   "n": 2,
+   "plat": "linkedin",
+   "name": "Samuel Okoro",
+   "handle": "samuelokoro",
+   "role": "Teaches data engineering",
+   "fol": 4460,
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:9000000000000000052",
+   "posted": "$DAY",
+   "text": "",
+   "why": "You work with PostgreSQL every day and can add a real example.",
+   "draft": "Reading a plan early saves so much guessing. The first one I understood showed a full scan I was sure could not be there. Do your students start with a small table or a big one?",
+   "reply": null,
+   "status": "todo",
+   "summary": "Samuel argues that beginners should learn to read a query plan before they learn a second database. He shows how one missing index made a class project 200 times slower."
+  }
+ },
+ {
+  "path": "targets/$DAY-linkedin-03",
+  "body": {
+   "day": "$DAY",
+   "n": 3,
+   "plat": "linkedin",
+   "name": "Hannah Vogel-Lindqvist, PhD",
+   "handle": "hannahvogellindqvistphd",
+   "role": "Researcher, speaker and advisor on human factors in software operations",
+   "fol": 22900,
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:9000000000000000053",
+   "posted": "$DAY",
+   "text": "We interviewed 60 engineers about their worst incident.\n\nAlmost nobody described the bug first. They described who they called.\n\nIf your incident process has a form but no names, you have a form.",
+   "why": "",
+   "draft": "The names part matches what I have seen. The runbook that helped me most was a page with three phone numbers. Did the answers differ between small and large teams?",
+   "reply": null,
+   "status": "todo",
+   "summary": "In 60 interviews about bad incidents, engineers described who they called before they described the bug. Hannah says a process without names is only a form."
+  }
+ },
+ {
+  "path": "targets/$DAY-linkedin-04",
+  "body": {
+   "day": "$DAY",
+   "n": 4,
+   "plat": "linkedin",
+   "name": "Diego Santamaría",
+   "handle": "diegosantamara",
+   "role": "CTO",
+   "fol": 8730,
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:9000000000000000054",
+   "posted": "$DAY",
+   "text": "",
+   "why": "Diego wrote about replacing a chat tool with one shared document for decisions. You also keep decisions in plain files.",
+   "draft": "One document also makes it easy to see what was never decided. Do you close old entries, or do they stay open until someone asks?",
+   "reply": null,
+   "status": "todo"
+  }
+ },
+ {
+  "path": "targets/$OLD-x-01",
+  "body": {
+   "day": "$OLD",
+   "n": 1,
+   "plat": "x",
+   "name": "Wendell Park",
+   "handle": "wendellpark",
+   "role": "",
+   "fol": 3100,
+   "url": "https://x.com/fictional/status/9000000000000000011",
+   "posted": "$OLD",
+   "text": "Tests are a love letter to the person who has this job after you.",
+   "why": "",
+   "draft": "And the flaky ones are the unsigned notes.",
+   "reply": "The flaky ones are unsigned notes, then.",
+   "status": "done",
+   "doneAt": "$OLDT10:00:00Z"
+  }
+ },
+ {
+  "path": "targets/$OLD-x-02",
+  "body": {
+   "day": "$OLD",
+   "n": 2,
+   "plat": "x",
+   "name": "Aiko Brandt",
+   "handle": "aikobrandt",
+   "role": "",
+   "fol": 660,
+   "url": "https://x.com/fictional/status/9000000000000000012",
+   "posted": "$OLD",
+   "text": "",
+   "why": "Aiko compared three ways to store settings for a command line tool.",
+   "draft": "Plain files win for me, because I can read them when everything else is broken.",
+   "reply": null,
+   "status": "todo"
+  }
+ },
+ {
+  "path": "targets/$OLD-linkedin-01",
+  "body": {
+   "day": "$OLD",
+   "n": 1,
+   "plat": "linkedin",
+   "name": "Rafael Quist",
+   "handle": "rafaelquist",
+   "role": "",
+   "fol": 51000,
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:9000000000000000051",
+   "posted": "$OLD",
+   "text": "",
+   "why": "Rafael shared a list of hiring trends.",
+   "draft": "Which of these did you see yourself?",
+   "reply": null,
+   "status": "skipped",
+   "doneAt": "$OLDT10:00:00Z",
+   "fb": {
+    "post": [
+     "Off topic"
+    ]
+   }
+  }
+ },
+ {
+  "path": "guide/main",
+  "body": {
+   "x": 6,
+   "linkedin": 4,
+   "min": 500,
+   "max": 50000,
+   "who": "People who build and run software and write about it themselves.",
+   "topics": "Small tools\nSelf-hosting\nDatabases",
+   "skip": "Listicles\nPosts older than two days",
+   "voice": "Brief and clear. One useful point about what they said.",
+   "own": "",
+   "facts": "Runs small apps on one server\nMaintains a job runner",
+   "by": "me",
+   "updated": "$DAY",
+   "log": {}
+  }
+ },
+ {
+  "path": "lessons/l1",
+  "body": {
+   "kind": "find",
+   "text": "Prefer people who show real numbers.",
+   "why": "Those replies got more answers.",
+   "on": true,
+   "by": "agent",
+   "at": "$OLDT09:00:00Z"
+  }
+ },
+ {
+  "path": "lessons/l2",
+  "body": {
+   "kind": "write",
+   "text": "Do not end every reply with a question.",
+   "why": "Most drafts did.",
+   "on": true,
+   "by": "agent",
+   "at": "$OLDT09:00:00Z"
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000010",
+  "body": {
+   "plat": "linkedin",
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:8000000000000000010",
+   "text": "Sample post number 1 about running small apps.",
+   "date": "2026-09-03",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 60,
+     "eng": 0
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000011",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000011",
+   "text": "Sample post number 2 about running small apps.",
+   "date": "2026-10-04",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 97,
+     "eng": 1
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000012",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000012",
+   "text": "Sample post number 3 about running small apps.",
+   "date": "2026-11-05",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 208,
+     "eng": 2
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000013",
+  "body": {
+   "plat": "linkedin",
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:8000000000000000013",
+   "text": "Sample post number 4 about running small apps.",
+   "date": "2026-09-06",
+   "kind": "reply",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 393,
+     "eng": 3
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000014",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000014",
+   "text": "Sample post number 5 about running small apps.",
+   "date": "2026-10-07",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 652,
+     "eng": 4
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000015",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000015",
+   "text": "Sample post number 6 about running small apps.",
+   "date": "2026-11-08",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 985,
+     "eng": 5
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000016",
+  "body": {
+   "plat": "linkedin",
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:8000000000000000016",
+   "text": "Sample post number 7 about running small apps.",
+   "date": "2026-09-09",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 1392,
+     "eng": 6
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000017",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000017",
+   "text": "Sample post number 8 about running small apps.",
+   "date": "2026-10-10",
+   "kind": "reply",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 1873,
+     "eng": 0
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000018",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000018",
+   "text": "Sample post number 9 about running small apps.",
+   "date": "2026-11-11",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 2428,
+     "eng": 1
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000019",
+  "body": {
+   "plat": "linkedin",
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:8000000000000000019",
+   "text": "Sample post number 10 about running small apps.",
+   "date": "2026-09-12",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 3057,
+     "eng": 2
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000020",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000020",
+   "text": "Sample post number 11 about running small apps.",
+   "date": "2026-10-13",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 3760,
+     "eng": 3
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000021",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000021",
+   "text": "Sample post number 12 about running small apps.",
+   "date": "2026-11-14",
+   "kind": "reply",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 4537,
+     "eng": 4
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000022",
+  "body": {
+   "plat": "linkedin",
+   "url": "https://www.linkedin.com/feed/update/urn:li:activity:8000000000000000022",
+   "text": "Sample post number 13 about running small apps.",
+   "date": "2026-09-15",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 5388,
+     "eng": 5
+    }
+   ]
+  }
+ },
+ {
+  "path": "posts/x-8000000000000000023",
+  "body": {
+   "plat": "x",
+   "url": "https://x.com/fictional/status/8000000000000000023",
+   "text": "Sample post number 14 about running small apps.",
+   "date": "2026-10-16",
+   "kind": "post",
+   "format": "",
+   "to": "",
+   "snaps": [
+    {
+     "d": "2026-12-01",
+     "views": 6313,
+     "eng": 6
+    }
+   ]
+  }
+ }
+]
