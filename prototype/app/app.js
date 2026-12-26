@@ -1,5 +1,9 @@
 'use strict';
 const stage=$('#stage'),queue=$('#queue'),body=document.body,small=()=>innerWidth<=860;
+/* three compositions to compare: ?layout=a, b or c */
+{const l=new URLSearchParams(location.search).get('layout');if(/^[abc]$/.test(l))body.dataset.layout=l}
+/* the list is a drawer on a phone, and always in c, where names run across the top */
+const line=()=>body.dataset.layout==='c'&&innerWidth>=1180,drawer=()=>small()||line();
 const WHY={post:['Wrong person','Off topic','Too old','Nothing to add'],reply:['Sounds like AI','Too generic','Pointless question','Not true about me','Too long']};
 const S={view:'replies',sel:null,fin:false,q:'',find:false,open:{},kind:'post',on:{x:true,linkedin:true},sort:'date',more:30,row:null};
 let undo=null,bloom=null,gel=null,awake=0;
@@ -23,7 +27,7 @@ const stale=(t,id)=>COPY.get(id)!=null&&COPY.get(id)!==words(t),look=(t,id)=>st(
 /* ---------- the flower */
 const sel=()=>T.get(S.sel)||(R.lost?.id===S.sel?R.lost.t:undefined),theDay=()=>S.finDay||sel()?.day||last();
 function tint(){if(!bloom)return;bloom.set(ofDay(theDay()).map(x=>look(x.t,x.id)));wake()}
-function count(){const d=theDay();if(!d)return;const n=left(d),e=$('#count');if(!$('.d',e))e.innerHTML='<span class="d"></span><span class="l"></span>';roll($('.d',e),n);$('.l',e).textContent='left '+(d===today()?'today':'from '+day(d,{low:1}));e.tabIndex=S.view==='replies'&&!small()?-1:0;e.setAttribute('aria-label',n+' left. '+(S.view==='replies'?'Show the list':'Go to replies'))}
+function count(){const d=theDay();if(!d)return;const n=left(d),e=$('#count');if(!$('.d',e))e.innerHTML='<span class="d"></span><span class="l"></span>';roll($('.d',e),n);$('.l',e).textContent='left '+(d===today()?'today':'from '+day(d,{low:1}));e.tabIndex=S.view==='replies'&&!drawer()?-1:0;e.setAttribute('aria-label',n+' left. '+(S.view==='replies'?'Show the list':'Go to replies'))}
 function fit(){const c=$('#bloom'),s=Math.round(Math.min(760,$('#flower').offsetWidth*Math.max(1.5,Math.min(devicePixelRatio||1,2)))*fit.q);if(c.width!==s||c.height!==s)c.width=c.height=Math.max(64,s);const g=$('.gel canvas');if(g){g.width=260;g.height=Math.max(20,Math.round(260*g.offsetHeight/Math.max(1,g.offsetWidth)))}wake()}
 fit.q=1;
 function mode(m){if(body.dataset.mode===m)return;const f=$('#flower'),a=f.getBoundingClientRect();body.dataset.mode=m;const b=f.getBoundingClientRect();
@@ -55,7 +59,7 @@ function current(){$$('.r').forEach(r=>r.dataset.v===S.sel&&!S.fin?r.setAttribut
 /* ---------- their post, your reply */
 const CHEV='<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const SLOT='<div class="slot" id="fault" role="status"><div></div></div><div class="slot" id="slot" role="status"><div></div></div>';
-function talkHTML(){return'<div class="talk"><article class="them"><header class="who"><h2></h2><p class="meta"></p><div class="tabs"><div id="view"></div><a class="t" id="open" target="_blank" rel="noopener"></a></div></header><div class="read" tabindex="0" role="region" aria-label="What they wrote"><div class="post"></div><div class="sum"></div></div></article><div class="yours">'+SLOT+'<section class="sheet" aria-label="Your reply"><header id="whose"><div id="ver"></div><span class="hint"><kbd>Enter</kbd> to edit</span><button id="cmp" data-a="cmp" aria-pressed="false" hidden>Changes</button><button id="use" data-a="use" hidden>Use this</button><button id="tuck" data-a="tuck" aria-label="More room for the post" aria-expanded="true">'+CHEV+'</button></header><div class="paper"><textarea id="reply" data-i="reply" aria-label="Your reply" spellcheck="true" dir="auto" aria-keyshortcuts="Enter Control+Enter"></textarea><div id="chg" dir="auto" tabindex="0" role="region" inert></div></div><div class="fold" id="ffb"><div><div class="fb"></div></div></div><p id="len" role="status"></p><div class="gel"><canvas aria-hidden="true"></canvas><div class="acts" id="acts"></div></div></section></div></div>'}
+function talkHTML(){return'<div class="talk"><article class="them"><header class="who"><div class="near b4"></div><h2></h2><div class="near af"></div><p class="meta"></p><div class="tabs"><div id="view"></div><a class="t" id="open" target="_blank" rel="noopener"></a></div></header><div class="read" tabindex="0" role="region" aria-label="What they wrote"><div class="post"></div><div class="sum"></div></div></article><div class="yours">'+SLOT+'<section class="sheet" aria-label="Your reply"><header id="whose"><div id="ver"></div><span class="hint"><kbd>Enter</kbd> to edit</span><button id="cmp" data-a="cmp" aria-pressed="false" hidden>Changes</button><button id="use" data-a="use" hidden>Use this</button><button id="tuck" data-a="tuck" aria-label="More room for the post" aria-expanded="true">'+CHEV+'</button></header><div class="paper"><textarea id="reply" data-i="reply" aria-label="Your reply" spellcheck="true" dir="auto" aria-keyshortcuts="Enter Control+Enter"></textarea><div id="chg" dir="auto" tabindex="0" role="region" inert></div></div><div class="fold" id="ffb"><div><div class="fb"></div></div></div><p id="len" role="status"></p><div class="gel"><canvas aria-hidden="true"></canvas><div class="acts" id="acts"></div></div></section></div></div>'}
 /* strangers wrote this: everything is escaped, and only plain web links become links */
 const rich=s=>s.split(/(https?:\/\/[^\s<>"']+)/).map((x,i)=>{if(i%2===0)return esc(x);const u=x.replace(/[.,;:!?)\]]+$/,'');return'<a href="'+link(u)+'" target="_blank" rel="noopener noreferrer nofollow">'+esc(u)+'</a>'+esc(x.slice(u.length))}).join('');
 const paper=s=>s.replace(/\r/g,'').replace(/^\n+|\s+$/g,'').split('\n\n').map(p=>'<p dir="auto">'+(rich(p)||'<br>')+'</p>').join('');
@@ -67,13 +71,15 @@ const press=(root,v)=>$$('button',root).forEach(b=>b.setAttribute('aria-pressed'
 /* a scrolling area fades where there is more, and is clean where it ends */
 const edge=e=>{const a=e.scrollTop;e.classList.toggle('at-top',a<4);e.classList.toggle('at-end',a>=e.scrollHeight-e.clientHeight-4)},edges=()=>$$('.read,#reply,#chg',stage).forEach(edge);
 /* fills the left side; keeps the place when an agent adds something while it is being read */
-function them(live){const t=sel(),text=(t.text||'').trim(),g=gist(t),both=!!(text&&g),box=$('.read'),P=$('.post',box),M=$('.sum',box),y=box.scrollTop,h=$('.who h2'),mt=$('.meta'),o=$('#open');
+/* c: who came before and who comes next, on one line with the name */
+function names(){const a=ofDay(theDay()),i=a.findIndex(x=>x.id===S.sel),b=x=>'<button tabindex="-1" class="'+st(x.t)+'" data-a="sel" data-v="'+esc(x.id)+'">'+esc(x.t.name)+'</button>';$('.b4').innerHTML=a.slice(Math.max(0,i-5),i).map(b).join('');$('.af').innerHTML=a.slice(i+1,i+6).map(b).join('')}
+function them(live){if(line())names();const t=sel(),text=(t.text||'').trim(),g=gist(t),both=!!(text&&g),box=$('.read'),P=$('.post',box),M=$('.sum',box),y=box.scrollTop,h=$('.who h2'),mt=$('.meta'),o=$('#open');
  h.textContent=h.title=t.name;h.className=t.name.length>30?'xs':t.name.length>21?'s':'';mt.textContent=mt.title=[t.fol?nf(t.fol)+' followers':'',t.role,t.posted?day(t.posted,{low:1,short:1}):''].filter(Boolean).join(', ')||SITE[t.plat];o.textContent='Open on '+SITE[t.plat];o.href='#';if(/^https?:/i.test(t.url||''))o.href=t.url;
  if(!text)R.sum=true;else if(!live)R.sum=false;P.dataset.has=text?1:'';
  P.className='post '+sized(text.length);P.innerHTML=text?paper(t.text):'';M.className='sum '+(g.length<=320?'l':'');
  M.innerHTML=(g?paper(g):'')+(text?t.summary&&t.why?'<p class="side" dir="auto"><b>Why this one</b> '+esc(t.why)+'</p>':'':'<p class="side">'+(g?'The full post is not saved yet. Open it on ':'Nothing is saved about this post yet. Open it on ')+SITE[t.plat]+' to read it.</p>');
  const v=$('#view'),had=!!$('button',v);if(both){if(!had){v.innerHTML=two('view','What to read',[['post','Post'],['sum','Summary']],R.sum?'sum':'post')+'<kbd aria-hidden="true">V</kbd>';slide(1)}else press(v,R.sum?'sum':'post')}else v.innerHTML='<span>'+(text?'Post':g?'Only a summary':'')+'</span>';
- box.classList.toggle('sm',R.sum);layer(P,!R.sum);layer(M,R.sum);box.scrollTop=live?y:R.sum?0:PLACE.get(S.sel)||0}
+ box.classList.toggle('long',text.length>700);box.classList.toggle('sm',R.sum);layer(P,!R.sum);layer(M,R.sum);box.scrollTop=live?y:R.sum?0:PLACE.get(S.sel)||0}
 const layer=(e,on)=>{e.classList.toggle('off',!on);e.inert=!on;e.style.top=''};
 /* one text is replaced by the other in the same instant, then settles; there is never a moment with both or with none */
 const wash=(e,y=0)=>move(e,[{opacity:.45,transform:y?'translateY('+y+'px)':'none'},{opacity:1,transform:'none'}],150);
@@ -104,7 +110,7 @@ function whose(){const e=$('#ver'),t=sel(),n=mineNow().length,p=will(t),looks=R.
  if(n>2)$('[data-v=old]',e).textContent='Earlier '+(R.view==='old'?R.n+1+' of ':'')+(n-1);
  const c=$('#cmp'),u=$('#use');c.hidden=!n||looks;c.setAttribute('aria-pressed',R.view==='cmp');u.hidden=!looks||st(t)==='skipped';u.textContent=st(t)==='done'?'I posted this':'Use this';$('.talk .sheet').classList.toggle('mine',!looks&&p==='mine');$('.hint').hidden=st(t)!=='todo'||looks||n>1}
 /* the paper changes height without a jump */
-function glide(h0,d=180){const p=$('.paper');p.getAnimations().forEach(a=>a.id==='glide'&&a.cancel());const h=p.offsetHeight;if(!h0||Math.abs(h-h0)<3)return;const k=x=>({height:x+'px',minHeight:'0',maxHeight:'none',flex:'none'}),a=move(p,[k(h0),k(h)],d,{fill:'none'});a.id='glide';a.onfinish=edges}
+function glide(h0,d=180){const p=$('.paper');p.getAnimations().forEach(a=>a.id==='glide'&&a.cancel());const h=p.offsetHeight;if(!h0||wide()&&body.dataset.layout!=='b'||Math.abs(h-h0)<3)return;const k=x=>({height:x+'px',minHeight:'0',maxHeight:'none',flex:'none'}),a=move(p,[k(h0),k(h)],d,{fill:'none'});a.id='glide';a.onfinish=edges}
 /* below 1180px a post that needs the room gets it: the reply rests as its first lines and the actions. Pressing the reply opens it, pressing the post puts it back. */
 function tuck(on){const s=$('.talk .sheet'),b=$('#tuck');if(!s||s.classList.contains('tuck')===on)return;const h=$('.paper').offsetHeight;if(on)document.activeElement?.blur();s.classList.toggle('tuck',on);b.setAttribute('aria-expanded',!on);b.setAttribute('aria-label',on?'Show the whole reply':'More room for the post');if(on)$('#reply').scrollTop=$('#chg').scrollTop=0;glide(h);edges()}
 /* X counts links as 23 and wide characters as two, docs.x.com; some accounts may write more. LinkedIn does not publish its limit for comments; 1,250 is where the box stops. */
@@ -163,7 +169,7 @@ function mark(to){const id=S.sel,t=sel();if(!t||st(t)===to)return;if(to!=='todo'
  if(to==='todo'){drawQueue(1);tint();count();return talk()}
  const nx=nextTodo(d,id),link=to==='done'&&nx&&b;hush();if(link)bloom?.hold(i,true);if(nx){S.sel=nx;fresh();talk()}else finale(d);
  undo=back;if(to==='done')toast(other?' marked as posted with the text you copied, not the later one.':' marked as posted.',true,other?['I posted the later one',()=>{save('targets/'+id,swap(t,id,now));if(S.view==='replies'&&S.sel===id&&!S.fin)talk()}]:null,t.name);else skipped(id);drawQueue();current();bloom?.set(ofDay(d).map(x=>look(x.t,x.id)));if(nx)count();wake(1600);
- if(link)thread(small()?g.top-4:g.top+g.height/2,where(i),wide()?sh.left-parseFloat(getComputedStyle($('.talk')).columnGap)/2:small()?7:stage.getBoundingClientRect().left+15,9,()=>{bloom?.hold(i,false);bloom?.hit(i,.8);wake(1400)})}
+ if(link)thread(small()?g.top-4:g.top+g.height/2,where(i),wide()?sh.left-(parseFloat(getComputedStyle($('.talk')).columnGap)||56)/2:small()?7:stage.getBoundingClientRect().left+15,9,()=>{bloom?.hold(i,false);bloom?.hit(i,.8);wake(1400)})}
 /* skipping happens at once; the reason can follow, here or later in the skipped post */
 function skipped(id){const t=T.get(id);toast(' skipped.',true,null,t.name,'why','<em>Why?</em><div class="chips" role="group" aria-label="Why skip?">'+WHY.post.map(w=>chip('why',id,t.fb?.post,w)).join('')+'</div>')}
 /* on Replies a message gets a line of its own under the post, so it never covers anything; elsewhere it floats */
@@ -223,8 +229,8 @@ function change(c,ids){const a=document.activeElement,typing=a&&/^(TEXTAREA|INPU
 /* ---------- doing things */
 const act={
  nav(b){const v=b.dataset.v;if(v==='drafts'&&S.view===v&&small())return act.dback();show(v)},
- flower(b,e){if(S.view!=='replies')return show('replies');if(small()&&!S.fin)return act.count();const i=e.detail?petalAt(e):-1,o=ofDay(theDay())[i];if(o)go(o.id,1)},
- count(){if(S.view!=='replies')return show('replies');if(small()){body.classList.toggle('qopen');pill(1)}},closeq:()=>body.classList.remove('qopen'),
+ flower(b,e){if(S.view!=='replies')return show('replies');if(drawer()&&!S.fin)return act.count();const i=e.detail?petalAt(e):-1,o=ofDay(theDay())[i];if(o)go(o.id,1)},
+ count(){if(S.view!=='replies')return show('replies');if(drawer()){body.classList.toggle('qopen');pill(1);if(!small()&&body.classList.contains('qopen'))$('#list [aria-current]')?.focus()}},closeq:()=>body.classList.remove('qopen'),
  sel(b){const r=$$('.r').map(x=>x.dataset.v),d=r.indexOf(b.dataset.v)>=r.indexOf(S.sel)?1:-1;body.classList.remove('qopen');if(b.dataset.v!==S.sel||S.fin)go(b.dataset.v,d)},
  day(b){const d=b.dataset.v;S.open[d]=!isOpen(d);drawQueue(1);if(isOpen(d)){let e=$('.sec.d[data-v="'+d+'"]')?.nextElementSibling,i=0;while(e&&!e.matches('.d')&&i<14){move(e,[{transform:'translateY(-14px)',opacity:0},{transform:'none',opacity:1}],340,{delay:i++*16});e=e.nextElementSibling}}},
  find(){S.find=true;drawQueue(1);queue.scrollTop=0;$('#find').focus()},

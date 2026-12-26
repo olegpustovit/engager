@@ -1,6 +1,6 @@
 /* node prototype/test/serve.mjs [port]   Runs the page on the fictional fixture. Changes are kept in the browser; open /reset to start again. */
 import fs from 'node:fs';import http from 'node:http';import path from 'node:path';import {fileURLToPath,pathToFileURL} from 'node:url';
-const here=path.dirname(fileURLToPath(import.meta.url)),app=path.join(here,'../app'),TYPE={'.css':'text/css','.js':'text/javascript','.html':'text/html; charset=utf-8'};
+const here=path.dirname(fileURLToPath(import.meta.url)),app=path.join(here,'../app'),TYPE={'.css':'text/css','.js':'text/javascript','.woff2':'font/woff2','.html':'text/html; charset=utf-8'};
 const iso=n=>{const d=new Date(Date.now()-n*864e5);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 export const fixture=()=>JSON.parse(fs.readFileSync(path.join(here,'fixture.json'),'utf8').replaceAll('$DAY',iso(0)).replaceAll('$OLD',iso(2)));
 export const mock=fs.readFileSync(path.join(here,'mock.js'),'utf8');

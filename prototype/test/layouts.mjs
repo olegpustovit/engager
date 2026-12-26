@@ -1,0 +1,5 @@
+/* Pictures and positions of the three compositions: node prototype/test/layouts.mjs [a|b|c] */
+import {open,shot,end} from './test.mjs';const only=process.argv[2]||'abc',SIZE=[[1440,736],[1280,720],[1920,1080],[2560,1300],[860,900],[390,844]],WHO=['Mira','Priya','Elena','Hannah','Build'];
+for(const l of only)for(const[W,H]of SIZE){const p=await open({w:W,h:H,calm:true,hash:'?layout='+l});await p.waitForTimeout(400);const at=new Set(),out=[];for(const n of WHO){await p.evaluate(n=>go([...T].find(([,t])=>t.name.startsWith(n))[0],1),n);await p.waitForTimeout(350);const b=await p.evaluate(()=>{const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return[Math.round(b.left),Math.round(b.top),Math.round(b.right),Math.round(b.bottom)]};return{gel:r('.talk .gel'),sheet:r('.talk .sheet'),read:r('.read'),over:document.documentElement.scrollWidth-innerWidth}});at.add(b.gel+'');out.push(b);if(/Mira|Elena/.test(n))await shot(p,'L'+l+'-'+W+'-'+n)}
+ console.log(l,W+'x'+H,'actions at',[...at].join(' / '),'card',out[0].sheet+'','post',out[2].read+'',out.some(b=>b.over>0||b.gel[3]>H)?'OFF SCREEN':'');await p.context().close()}
+await end();
