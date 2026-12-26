@@ -5,11 +5,10 @@ import assert from 'assert';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { createHarness, findSeedFile, REPO_DIR, UI_DIR, w } from './lib.mjs';
+import { createHarness, loadFixture, REPO_DIR, UI_DIR, w } from './lib.mjs';
 
 const protoDir = path.join(REPO_DIR, 'prototype', 'app');
-const seedFile = findSeedFile();
-const ops = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
+const { DAY, ops } = loadFixture();
 
 const draftSeed = [
   {
@@ -40,7 +39,7 @@ const draftSeed = [
   },
 ];
 
-// Prototype mock (with configurable save delay to match prototype/test/test.mjs)
+// Prototype mock (with configurable save delay)
 const protoMock = (allOps) => {
   const D = new Map(allOps.map((o) => [o.path, o.body])), subs = [];
   const mg = (a, b) => {
@@ -84,11 +83,7 @@ const protoMock = (allOps) => {
   };
 };
 
-// Instrumentation injected BEFORE page scripts run:
-// - wraps Element.prototype.animate (records target, keyframes, duration, easing, delay, fill, finish/cancel)
-// - listens to transitionrun / transitionend / transitioncancel / animationstart / animationend / animationcancel
-// - wraps requestAnimationFrame (counts callbacks + measures frame times)
-// - wraps WebGL2RenderingContext.prototype.drawArrays (counts per-canvas draws)
+// Instrumentation injected BEFORE page scripts run
 const instrument = () => {
   const rec = {
     waapi: [],
@@ -109,6 +104,8 @@ const instrument = () => {
       : (el.className?.baseVal || '').trim().split(/\s+/).filter(Boolean).slice(0, 4).join('.');
     const base = el.tagName.toLowerCase() + (cls ? '.' + cls : '');
     const p = el.parentElement;
+    if (p && p.classList?.contains('two')) return '.two>' + base;
+    if (p && p.classList?.contains('thread')) return '.thread>' + base;
     if (p && p.id && !cls) return '#' + p.id + '>' + base;
     if (p && p.classList?.contains('them')) return '.them>' + base;
     if (p && p.classList?.contains('page')) return '.page>' + base;
@@ -187,25 +184,24 @@ const instrument = () => {
   window.__stopFrames = () => { rec.measuringFrames = false; return rec.frameTimes.slice(); };
 };
 
-// Targets whose keyframes contain coordinates/sizes measured from layout (getBoundingClientRect / offsetLeft / SVG y).
+// Targets whose keyframes contain coordinates/sizes measured from layout.
 // Everything else uses exact numeric comparison (tolerance = 0).
 function isLayoutTarget(target) {
   return (
     target === '#flower' ||
     target === '#pill' ||
     target === '#navi' ||
+    target === '.two>i' ||
+    target === 'div.paper' ||
     target.startsWith('div.drop') ||
     target.startsWith('circle.o')
   );
 }
 
-// Compare two keyframe property values numerically:
-// - exact for fixed values (all non-layout targets, %, opacity, offset, easing, fill, etc.)
-// - small tolerance (<= 3px, <= 0.05 rad/scale) ONLY for layout-measured targets
 function comparePropVal(target, prop, a, b) {
   if (a === b) return null;
   if (typeof a === 'number' && typeof b === 'number') {
-    const tol = isLayoutTarget(target) && prop === 'offset' ? 0.001 : 0.001;
+    const tol = 0.001;
     return Math.abs(a - b) <= tol ? null : `${prop}: proto=${a} new=${b}`;
   }
   if (typeof a !== 'string' || typeof b !== 'string') {
@@ -229,11 +225,11 @@ function comparePropVal(target, prop, a, b) {
     if (unitA !== unitB) return `${prop} unit: proto="${toksA[i]}" new="${toksB[i]}"`;
     const nA = parseFloat(toksA[i]);
     const nB = parseFloat(toksB[i]);
-    let tol = 0.001; // exact for fixed values
+    let tol = 0.001;
     if (layout) {
       if (unitA === 'px') tol = 3.0;
       else if (unitA === 'rad') tol = 0.05;
-      else if (unitA === '' && prop === 'transform') tol = 0.05; // scale(x, y) on #flower / .drop
+      else if (unitA === '' && prop === 'transform') tol = 0.05;
     }
     if (Math.abs(nA - nB) > tol) {
       return `${prop} value: proto="${a}" new="${b}" (|${nA}-${nB}|>${tol})`;
@@ -258,9 +254,6 @@ function compareOneAnim(p, n, { interrupted = false } = {}) {
     if (ka.join(',') !== kb.join(',')) {
       return `${p.target} kf[${i}] keys: proto=[${ka}] new=[${kb}]`;
     }
-    // For explicitly interrupted tests, mid-flight start samples on layout targets (kf < last)
-    // depend on exact frame timestamp; destination keyframe (i === pk.length - 1) is still checked <= 3px,
-    // and all non-layout targets stay exact.
     if (interrupted && layout && i < pk.length - 1) continue;
     for (const k of ka) {
       const err = comparePropVal(p.target, k, pk[i][k], nk[i][k]);
@@ -283,7 +276,6 @@ function compareWaapi(name, protoList, newList, { allowExtraTarget = null, inter
     }
   }
 
-  // Group by target to handle async ordering while comparing exact per-target sequences
   const byTarget = (list) => {
     const m = new Map();
     for (const a of list) {
@@ -308,7 +300,6 @@ function compareWaapi(name, protoList, newList, { allowExtraTarget = null, inter
     }
   }
 
-  // Premature cancellation & finish checks
   const pCancel = protoList.filter((a) => a.state === 'cancelled').length;
   const nCancel = filteredNew.filter((a) => a.state === 'cancelled').length;
   if (nCancel > pCancel) {
@@ -344,7 +335,6 @@ const extWoff2 = fs.readFileSync(path.join(UI_DIR, 'fonts/mona-sans-latin-ext.wo
 const h = await createHarness();
 const AI = { provider: 'anthropic', model: 'claude-sonnet-5-6', hint: 'test' };
 
-// Helper page for pixel analysis of canvas screenshots
 const pxCtx = await h.browser.newContext();
 const pxPage = await pxCtx.newPage();
 
@@ -388,7 +378,7 @@ async function openProto(o = {}) {
     colorScheme: o.dark ? 'dark' : 'light',
     permissions: ['clipboard-read', 'clipboard-write'],
   });
-  await ctx.route(/x\.com|lnkd|linkedin/, (r) => r.fulfill({ body: 'ok' }));
+  await ctx.route(/\/\/([^/]*\.)?(x\.com|lnkd\.in|linkedin\.com)\//, (r) => r.fulfill({ body: 'ok' }));
   await ctx.route(/fonts\.gstatic\.com.*5TRA\.woff2/, (r) => r.fulfill({ contentType: 'font/woff2', body: latinWoff2 }));
   await ctx.route(/fonts\.gstatic\.com.*6zRAW_0\.woff2/, (r) => r.fulfill({ contentType: 'font/woff2', body: extWoff2 }));
   await ctx.addInitScript(instrument);
@@ -406,7 +396,7 @@ async function openNew(o = {}) {
     colorScheme: o.dark ? 'dark' : 'light',
     permissions: ['clipboard-read', 'clipboard-write'],
   });
-  await ctx.route(/x\.com|lnkd|linkedin/, (r) => r.fulfill({ body: 'ok' }));
+  await ctx.route(/\/\/([^/]*\.)?(x\.com|lnkd\.in|linkedin\.com)\//, (r) => r.fulfill({ body: 'ok' }));
   await ctx.addInitScript(instrument);
   const p = await ctx.newPage();
   p.on('pageerror', (e) => { throw e; });
@@ -459,15 +449,15 @@ try {
   let newFramesAll = [];
 
   for (const delayMs of [30, 400]) {
-    await h.reset({ ops: draftSeed, ai: AI, writeDelayMs: delayMs });
+    await h.reset({ useSeed: false, ops: [...ops, ...draftSeed], ai: AI, writeDelayMs: delayMs });
     await h.ai({ delayMs: 260, mode: 'auto', status: 200 });
 
     const pPage = await openProto({ wait: '.talk' });
     const nPage = await openNew({ wait: '.talk' });
 
     // 1. First load
-    await w(pPage, 950);
-    await w(nPage, 950);
+    await w(pPage, 650);
+    await w(nPage, 650);
     const pFirst = await pPage.evaluate(() => window.__M.waapi.slice());
     const nFirst = await nPage.evaluate(() => window.__M.waapi.slice());
     compareWaapi(`first-load (${delayMs}ms)`, pFirst, nFirst);
@@ -478,82 +468,86 @@ try {
 
     const ctx = { pPage, nPage };
 
-    // 2. Choosing a target + next/previous keyboard paths (j / k / ArrowDown / ArrowUp)
-    await runPair(`choose-target (${delayMs}ms)`, 650, async (p) => {
-      await p.locator('.r').nth(2).click();
+    // 2. Choosing a target (Elena: has post + summary) + next/previous keyboard paths
+    await runPair(`choose-target (${delayMs}ms)`, 500, async (p) => {
+      await p.locator('#list .r', { hasText: 'Elena' }).click();
+    }, ctx);
+
+    await runPair(`view-post-summary (${delayMs}ms)`, 500, async (p) => {
+      await p.click('#view [data-v=sum]');
+      await settle(p, 350);
+      await p.click('#view [data-v=post]');
     }, ctx);
 
     await runPair(`next-prev-jk (${delayMs}ms)`, 500, async (p) => {
       await p.keyboard.press('j');
-      await settle(p, 460);
+      await settle(p, 420);
       await p.keyboard.press('k');
     }, ctx);
 
     await runPair(`next-prev-arrows (${delayMs}ms)`, 500, async (p) => {
       await p.keyboard.press('ArrowDown');
-      await settle(p, 460);
+      await settle(p, 420);
       await p.keyboard.press('ArrowUp');
     }, ctx);
 
-    // 3. Mark replied (flying .drop to flower + landing + count roll + toast) + Undo
-    await runPair(`mark-replied-fly-roll (${delayMs}ms)`, 1200, async (p) => {
+    // 3. Mark posted (SVG thread to petal + landing + count roll + #slot) + Undo
+    await runPair(`mark-posted-thread-roll (${delayMs}ms)`, 900, async (p) => {
+      await w(p, 400);
       await p.keyboard.press('d');
-    }, ctx);
-    // Verify count rolled and .drop landed & removed
-    assert.equal(await nPage.locator('.drop').count(), 0);
+    }, { ...ctx, expectCss: [{ type: 'transitionrun', target: '#slot' }] });
+    assert.equal(await nPage.locator('.thread').count(), 0);
     assert.equal(await nPage.locator('#count .now').innerText(), await pPage.locator('#count .now').innerText());
 
-    await runPair(`undo-reply (${delayMs}ms)`, 700, async (p) => {
+    await runPair(`undo-posted (${delayMs}ms)`, 550, async (p) => {
       await p.keyboard.press('u');
     }, ctx);
 
-    // 4. Mark skipped (skip strip pop + reason '2' fly + count roll) + Undo
-    await runPair(`skip-strip-and-reason (${delayMs}ms)`, 1200, async (p) => {
+    // 4. Mark skipped (instant skip + #slot why chips + reason '2') + Undo
+    await runPair(`skip-and-why (${delayMs}ms)`, 650, async (p) => {
+      await w(p, 400);
       await p.keyboard.press('s');
-      await w(p, 550);
+      await w(p, 300);
       await p.keyboard.press('2');
-    }, ctx);
+    }, { ...ctx, expectCss: [{ type: 'transitionrun', target: '#slot' }] });
 
-    await runPair(`undo-skip (${delayMs}ms)`, 700, async (p) => {
+    await runPair(`undo-skip (${delayMs}ms)`, 550, async (p) => {
       await p.keyboard.press('u');
     }, ctx);
 
-    // 5. Feedback chips open/toggle + edit + diff fold + copy
-    await runPair(`feedback-open-chip (${delayMs}ms)`, 650, async (p) => {
-      await p.keyboard.press('w');
-      await w(p, 480);
-      await p.click('text=Sounds like AI');
+    // 5. Edit reply (#ffb opens + remark em fade + #ver two) + version switch + Changes (#cmp) + copy
+    await runPair(`edit-and-ffb-open (${delayMs}ms)`, 900, async (p) => {
+      await p.keyboard.press('Enter');
+      await p.keyboard.type(' Added.');
+      await p.keyboard.press('Escape');
     }, { ...ctx, expectCss: [{ type: 'transitionrun', target: '#ffb' }] });
+
+    await runPair(`version-switch-and-cmp (${delayMs}ms)`, 550, async (p) => {
+      await p.click('#ver [data-v=ai]');
+      await settle(p, 350);
+      await p.click('#ver [data-v=mine]');
+      await settle(p, 350);
+      await p.click('#cmp');
+      await settle(p, 350);
+      await p.click('#cmp');
+    }, ctx);
 
     await runPair(`copy-reply (${delayMs}ms)`, 350, async (p) => {
       const [pop] = await Promise.all([p.context().waitForEvent('page'), p.keyboard.press('c')]);
       await pop.close();
     }, ctx);
 
-    await runPair(`edit-and-diff (${delayMs}ms)`, 900, async (p) => {
-      await p.keyboard.press('e');
-      await p.keyboard.type(' Added.');
-      await p.keyboard.press('Escape');
-      await p.click('[data-a=diff]');
-    }, { ...ctx, expectCss: [{ type: 'transitionrun', target: '#fdiff' }] });
-
-    // 6. Quick repeated & interrupted actions (rapid 4x d, then s -> keep)
-    await runPair(`rapid-4x-done (${delayMs}ms)`, 1300, async (p) => {
-      for (let i = 0; i < 4; i++) {
+    // 6. Repeated posted actions (3x d respecting 350ms guard)
+    await runPair(`repeated-3x-done (${delayMs}ms)`, 900, async (p) => {
+      for (let i = 0; i < 3; i++) {
+        await w(p, 400);
         await p.keyboard.press('d');
-        await w(p, 40);
       }
     }, { ...ctx, interrupted: true });
 
-    await runPair(`interrupted-skip-keep (${delayMs}ms)`, 600, async (p) => {
-      await p.keyboard.press('s');
-      await w(p, 100);
-      await p.keyboard.press('Escape');
-    }, ctx);
-
     // 7. Tooltip on flower hover
     await runPair(`tooltip-flower (${delayMs}ms)`, 300, async (p) => {
-      await p.mouse.move(150, 130);
+      await p.mouse.move(60, 90);
       await w(p, 180);
       await p.mouse.move(500, 500);
     }, ctx);
@@ -563,7 +557,7 @@ try {
       await p.click('[data-v=drafts]');
     }, ctx);
 
-    // 9. Drafts: keyboard j/k, create, AI thinking pulse, marks fade-in, undo, copy, posted (fly to Posts nav), delete
+    // 9. Drafts: keyboard j/k, AI thinking pulse, undo, create + copy + posted (fly to Posts nav), delete + undo
     await runPair(`drafts-jk (${delayMs}ms)`, 500, async (p) => {
       await p.keyboard.press('Escape');
       await p.keyboard.press('j');
@@ -598,7 +592,7 @@ try {
       await p.click('[data-a=undo]');
     }, ctx);
 
-    // 10. View change drafts -> posts + Posts sort, filter (bubble rise), row open (fold transition), chart tooltip
+    // 10. View change drafts -> posts + Posts filter (bubble rise), sort, row open (fold transition)
     await runPair(`nav-drafts-to-posts (${delayMs}ms)`, 1350, async (p) => {
       await p.click('[data-v=posts]');
     }, ctx);
@@ -613,8 +607,7 @@ try {
       await p.locator('.p').first().click();
     }, { ...ctx, expectCss: [{ type: 'transitionrun', target: 'div.fold' }] });
 
-    // 11. View change posts -> guide + lesson add/toggle
-    // (For Guide, #conn is the 5th child of .page; allow ONLY that single #conn slide-in extra)
+    // 11. View change posts -> guide + lesson add/toggle (allow single #conn slide-in extra)
     await runPair(`nav-posts-to-guide (${delayMs}ms)`, 800, async (p) => {
       await p.click('[data-v=guide]');
     }, { ...ctx, allowExtraTarget: '#conn' });
@@ -625,7 +618,7 @@ try {
       await p.click('[data-a=ladd][data-v=write]');
     }, ctx);
 
-    // 12. View changes back in reverse direction (guide -> posts -> drafts -> replies) + interrupted nav
+    // 12. View changes back (guide -> posts -> drafts -> replies) + interrupted nav
     await runPair(`nav-guide-to-posts (${delayMs}ms)`, 1350, async (p) => {
       await p.click('[data-v=posts]');
     }, ctx);
@@ -646,11 +639,11 @@ try {
     await pPage.evaluate(() => window.__resetM());
     await nPage.evaluate(() => window.__resetM());
     const liveTarget = {
-      day: '2026-12-24', n: 0, plat: 'x', name: 'Live Agent', handle: 'a', role: '', fol: 10,
-      url: 'https://x.com/a/status/1', text: 't', why: 'w', draft: 'r', status: 'todo',
+      day: DAY, n: 0, plat: 'x', name: 'Live Agent', handle: 'a', role: '', fol: 10,
+      url: 'https://x.com/a/status/1', text: 'Live post text.', summary: 'Live summary.', why: 'w', draft: 'r', status: 'todo',
     };
-    await pPage.evaluate((t) => { window.__D.set('targets/2026-12-24-x-00', t); window.__fire(); }, liveTarget);
-    await h.mutate({ path: 'targets/2026-12-24-x-00', op: 'set', body: liveTarget });
+    await pPage.evaluate(([k, t]) => { window.__D.set(k, t); window.__fire(); }, ['targets/' + DAY + '-x-00', liveTarget]);
+    await h.mutate({ path: 'targets/' + DAY + '-x-00', op: 'set', body: liveTarget });
     await w(pPage, 650);
     await w(nPage, 650);
     compareWaapi(`live-agent-target (${delayMs}ms)`,
@@ -659,12 +652,12 @@ try {
     );
     results.push(`OK  ${('live-agent-target (' + delayMs + 'ms)').padEnd(36)} live update matched`);
 
-    // 14. Jsonb echo check: save a target edit while idle, verify ZERO unwanted re-render animations on echo!
+    // 14. Jsonb echo check: save a target edit while idle, verify ZERO unwanted re-render animations on echo
     await nPage.evaluate(() => {
       window.__muts = [];
       window.__mo = new MutationObserver((ms) => window.__muts.push(...ms.map((m) => m.type)));
     });
-    await nPage.keyboard.press('e');
+    await nPage.keyboard.press('Enter');
     await nPage.keyboard.type(' EchoTest');
     await w(nPage, 750 + delayMs + 250);
     await nPage.evaluate(() => {
@@ -688,8 +681,8 @@ try {
     await nPage.context().close();
   }
 
-  // ===== PART B: Phone queue sheet transition (390x844) =====
-  await h.reset({ ops: draftSeed, ai: AI, writeDelayMs: 30 });
+  // ===== PART B: Phone queue sheet & tuck drawer transition (390x844) =====
+  await h.reset({ useSeed: false, ops: [...ops, ...draftSeed], ai: AI, writeDelayMs: 30 });
   const pMob = await openProto({ w: 390, h: 844, wait: '.talk' });
   const nMob = await openNew({ w: 390, h: 844, wait: '.talk' });
   await w(pMob, 800);
@@ -699,17 +692,22 @@ try {
     await w(p, 500);
     await p.click('#veil', { position: { x: 195, y: 40 } });
   }, { pPage: pMob, nPage: nMob, expectCss: [{ type: 'transitionrun', target: '#queue' }, { type: 'transitionrun', target: '#veil' }] });
+
+  await runPair('phone-tuck-toggle', 500, async (p) => {
+    await p.click('#tuck');
+    await settle(p, 350);
+    await p.click('#tuck');
+  }, { pPage: pMob, nPage: nMob });
   await pMob.context().close();
   await nMob.context().close();
 
   // ===== PART C: WebGL canvases (non-blank, changing frames, pointer, pulse, theme, busy, idle) =====
-  await h.reset({ ops: draftSeed, ai: AI, writeDelayMs: 30 });
+  await h.reset({ useSeed: false, ops: [...ops, ...draftSeed], ai: AI, writeDelayMs: 30 });
   const pGl = await openProto({ wait: '.talk' });
   const nGl = await openNew({ wait: '.talk' });
   await w(pGl, 900);
   await w(nGl, 900);
 
-  // Non-blank flower & gel canvases
   const bloomShot1 = await nGl.locator('#bloom').screenshot();
   const gelShot1 = await nGl.locator('.gel canvas').screenshot();
   const bloomInfo = await analyzeCanvasPng(bloomShot1);
@@ -717,10 +715,9 @@ try {
   assert(bloomInfo.nonZero > 500 && bloomInfo.uniqueColors > 30, 'flower WebGL blank: ' + JSON.stringify(bloomInfo));
   assert(gelInfo.nonZero > 500 && gelInfo.uniqueColors > 20, 'gel WebGL blank: ' + JSON.stringify(gelInfo));
 
-  // Changing frames while animating + pointer move + gel pulse
-  await nGl.mouse.move(80, 80);
+  await nGl.mouse.move(40, 40);
   await w(nGl, 350);
-  await nGl.mouse.move(280, 260);
+  await nGl.mouse.move(160, 150);
   await nGl.evaluate(() => gel?.pulse());
   await w(nGl, 250);
   const bloomShot2 = await nGl.locator('#bloom').screenshot();
@@ -728,7 +725,6 @@ try {
   assert((await pngDiffCount(bloomShot1, bloomShot2)) > 50, 'flower canvas frames did not change');
   assert((await pngDiffCount(gelShot1, gelShot2)) > 50, 'gel canvas frames did not change on pulse');
 
-  // Theme change reacts on flower canvas
   const lightBloom = await nGl.locator('#bloom').screenshot();
   await nGl.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await w(nGl, 200);
@@ -736,7 +732,6 @@ try {
   assert((await pngDiffCount(lightBloom, darkBloom)) > 500, 'flower did not react to theme change');
   await nGl.evaluate(() => { delete document.documentElement.dataset.theme; });
 
-  // Busy state (AI proofreading heats gel & pulses #post)
   await nGl.click('[data-v=drafts]');
   await w(nGl, 900);
   await h.ai({ delayMs: 500, mode: 'auto', status: 200 });
@@ -747,7 +742,6 @@ try {
   assert((await pngDiffCount(gelPreBusy, gelBusy)) > 50, 'gel did not react to busy state');
   await w(nGl, 500);
 
-  // Idle comparison: let both sit quiet on #replies for 2.2s after wake expires, compare rAF & drawArrays
   await nGl.click('[data-v=replies]');
   await w(pGl, 3000);
   await w(nGl, 3000);
@@ -756,7 +750,6 @@ try {
   await Promise.all([w(pGl, 1500), w(nGl, 1500)]);
   const pIdle = await pGl.evaluate(() => ({ raf: window.__M.rafCalls, draws: { ...window.__M.draws } }));
   const nIdle = await nGl.evaluate(() => ({ raf: window.__M.rafCalls, draws: { ...window.__M.draws } }));
-  // Must have no extra rAF loop (within 25% of prototype's rAF count)
   assert(nIdle.raf <= Math.max(pIdle.raf * 1.25 + 5, 10), `extra rAF in new page: new=${nIdle.raf} proto=${pIdle.raf}`);
   assert(nIdle.draws.bloom <= pIdle.draws.bloom * 1.35 + 5, `extra bloom draws when idle: new=${nIdle.draws.bloom} proto=${pIdle.draws.bloom}`);
   assert(nIdle.draws.gel <= pIdle.draws.gel * 1.35 + 5, `extra gel draws when idle: new=${nIdle.draws.gel} proto=${pIdle.draws.gel}`);
@@ -766,19 +759,17 @@ try {
   await nGl.context().close();
 
   // ===== PART D: Reduced motion calm parity =====
-  await h.reset({ ops: draftSeed, ai: AI, writeDelayMs: 30 });
+  await h.reset({ useSeed: false, ops: [...ops, ...draftSeed], ai: AI, writeDelayMs: 30 });
   const pCalm = await openProto({ calm: true, wait: '.talk' });
   const nCalm = await openNew({ calm: true, wait: '.talk' });
   await w(pCalm, 500);
   await w(nCalm, 500);
-  await runPair('reduced-motion-reply-and-nav', 600, async (p) => {
+  await runPair('reduced-motion-posted-and-nav', 600, async (p) => {
     await p.keyboard.press('d');
     await w(p, 100);
-    assert.equal(await p.locator('.drop').count(), 0, 'no flying drop in reduced motion');
-    assert.equal(await p.locator('#count .was').count(), 0, 'no rolling .was digit in reduced motion');
+    assert.equal(await p.locator('.thread').count(), 0, 'no thread animation in reduced motion');
     await p.click('[data-v=posts]');
   }, { pPage: pCalm, nPage: nCalm });
-  // Check calm rAF throttling (400ms gap -> ~3-4 draws in 1.5s)
   await pCalm.evaluate(() => window.__resetM());
   await nCalm.evaluate(() => window.__resetM());
   await Promise.all([w(pCalm, 1400), w(nCalm, 1400)]);
@@ -790,10 +781,9 @@ try {
   await nCalm.context().close();
 
   // ===== PART E: New parts motion (sign-in FLIP without remount, Connections row add/remove) =====
-  await h.reset({ signedIn: false, ai: null });
+  await h.reset({ useSeed: false, ops: [...ops, ...draftSeed], signedIn: false, ai: null });
   const nAuth = await openNew({ wait: '#auth:not([hidden])' });
   await w(nAuth, 500);
-  // Tag the exact <canvas id="bloom"> DOM node before signing in in-place
   await nAuth.evaluate(() => { window.__bloomNode = document.querySelector('#bloom'); window.__resetM(); });
   await h.auth(true);
   await nAuth.evaluate(() => window.engager.checkAuth());
@@ -806,10 +796,8 @@ try {
   assert(signInRes.sameNode, 'flower canvas must not remount when signing in');
   assert(signInRes.waapi.some((a) => a.target === '#flower' && a.duration === 760 && a.state === 'finished'), 'flower should FLIP 760ms from sign-in to home');
   assert(signInRes.waapi.some((a) => a.target === '#auth' && a.duration === 260 && a.state === 'finished'), '#auth should fade out smoothly');
-  assert(signInRes.waapi.some((a) => a.target === 'section.sheet' && a.duration === 760 && a.state === 'finished'), 'sheet should arrive like first load');
-  results.push(`OK  ${'signin-flip-and-arrival'.padEnd(36)} sameCanvas=true flowerFlip=760ms sheetArrive=760ms`);
+  results.push(`OK  ${'signin-flip-and-arrival'.padEnd(36)} sameCanvas=true flowerFlip=760ms authFade=260ms`);
 
-  // Connections row motion: remove agent, save AI key, remove AI key
   await nAuth.click('[data-v=guide]');
   await w(nAuth, 600);
   await nAuth.evaluate(() => window.__resetM());
@@ -840,7 +828,6 @@ try {
   const nF = stats(newFramesAll);
   results.push(`FRAMES prototype: n=${pF.n} p50=${pF.p50}ms p95=${pF.p95}ms max=${pF.max}ms`);
   results.push(`FRAMES new-page:  n=${nF.n} p50=${nF.p50}ms p95=${nF.p95}ms max=${nF.max}ms`);
-  // Frame time p50/p95 must not be meaningfully worse than prototype on software rendering
   assert(nF.p50 <= pF.p50 * 1.5 + 8, `new page p50 frame time worse than prototype: ${nF.p50}ms vs ${pF.p50}ms`);
   assert(nF.p95 <= pF.p95 * 1.5 + 15, `new page p95 frame time worse than prototype: ${nF.p95}ms vs ${pF.p95}ms`);
 

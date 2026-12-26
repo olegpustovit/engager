@@ -5,14 +5,13 @@ import assert from 'assert';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { createHarness, findSeedFile, REPO_DIR, UI_DIR, w } from './lib.mjs';
+import { createHarness, loadFixture, REPO_DIR, UI_DIR, w } from './lib.mjs';
 
 const protoDir = path.join(REPO_DIR, 'prototype', 'app');
 const shotDir = process.env.PARITY_DIR || '/tmp/engager-parity';
 fs.mkdirSync(shotDir, { recursive: true });
 
-const seedFile = findSeedFile();
-const ops = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
+const { ops } = loadFixture();
 
 const draftSeed = [
   {
@@ -138,6 +137,7 @@ const VIEWS = [
 const THEMES = [{ name: 'light', dark: false }, { name: 'dark', dark: true }];
 const SIZES = [
   { name: '1440x900', w: 1440, h: 900 },
+  { name: '1280x720', w: 1280, h: 720 },
   { name: '390x844', w: 390, h: 844 },
   { name: '360x700', w: 360, h: 700 },
 ];
@@ -150,7 +150,7 @@ const summary = [];
 const failures = [];
 
 try {
-  await h.reset({ ops: draftSeed, ai: AI });
+  await h.reset({ useSeed: false, ops: [...ops, ...draftSeed], ai: AI });
 
   for (const size of SIZES) {
     for (const theme of THEMES) {
@@ -175,6 +175,12 @@ try {
         const pPage = await pCtx.newPage();
         const nPage = await nCtx.newPage();
         nPage.on('pageerror', (e) => failures.push('PAGEERR: ' + e.message));
+        nPage.on('request', (req) => {
+          const u = req.url();
+          if (/^https?:\/\//.test(u) && !u.startsWith(h.baseUrl)) {
+            failures.push('EXTERNAL_REQ: ' + u);
+          }
+        });
 
         await pPage.goto(protoUrl + '/' + view.hash);
         await pPage.waitForSelector(view.wait, { timeout: 10000 });

@@ -69,18 +69,19 @@ const seedOps = [
 ];
 
 try {
-  // 1. Sequence 1: A -> delete reply -> Escape -> D -> on B click reply -> Ctrl+Z -> reload
+  // 1. Sequence 1: A -> edit reply -> Escape -> D (mark posted) -> on B click reply -> Ctrl+Z -> reload
+  //    (Empty replies cannot be marked posted in the new Replies screen; empty + j is tested in Sequence 2.)
   await h.reset({ useSeed: false, ops: seedOps });
   let p = await h.open({ wait: '.talk' });
-  await w(p, 200);
+  await w(p, 400);
   assert.equal(await p.locator('.them h2').innerText(), 'Alice Mercer');
   await p.click('#reply');
   await p.keyboard.press('Control+A');
-  await p.keyboard.press('Backspace');
-  assert.equal(await p.inputValue('#reply'), '');
+  await p.keyboard.type('Alice custom reply only');
   await p.keyboard.press('Escape');
+  await w(p, 400);
   await p.keyboard.press('d');
-  await w(p, 300);
+  await w(p, 400);
   assert.equal(await p.locator('.them h2').innerText(), 'Ben Carter');
   assert.equal(await p.inputValue('#reply'), 'Ben original draft text.');
 
@@ -105,7 +106,7 @@ try {
   // 2. Sequence 2: A -> delete reply -> Escape -> J -> on B click reply -> Ctrl+Z
   await h.reset({ useSeed: false, ops: seedOps });
   p = await h.open({ wait: '.talk' });
-  await w(p, 200);
+  await w(p, 450);
   await p.click('#reply');
   await p.keyboard.press('Control+A');
   await p.keyboard.press('Backspace');
@@ -139,12 +140,12 @@ try {
   });
   await p.keyboard.insertText(' Extra');
   assert.equal(await p.inputValue('#reply'), 'Alice original draft text. Extra');
-  // Move caret to position 5 and trigger a plain same-person refresh (talk(0))
+  // Move caret to position 5 and trigger a plain same-person refresh (live())
   await p.evaluate(() => {
     const r = document.querySelector('#reply');
     window.__replyNode = r;
     r.setSelectionRange(5, 5);
-    talk(0);
+    live();
   });
   const afterRefresh = await p.evaluate(() => {
     const r = document.querySelector('#reply');
@@ -172,7 +173,7 @@ try {
   // 4. Unsaved debounced edit for A is still saved to A when switching at once
   await h.reset({ useSeed: false, ops: seedOps });
   p = await h.open({ wait: '.talk' });
-  await w(p, 200);
+  await w(p, 450);
   await p.click('#reply');
   await p.evaluate(() => {
     const r = document.querySelector('#reply');
@@ -198,8 +199,11 @@ try {
   // 5. #note (feedback) does not cross between people
   await h.reset({ useSeed: false, ops: seedOps });
   p = await h.open({ wait: '.talk' });
+  await w(p, 400);
+  await p.click('#reply');
+  await p.keyboard.type(' edit');
   await w(p, 200);
-  await p.keyboard.press('w');
+  await p.click('[data-a=say]');
   await w(p, 150);
   await p.click('#note');
   await p.keyboard.type('Too stiff for Alice');
@@ -207,8 +211,11 @@ try {
   await p.keyboard.press('Backspace');
   await p.keyboard.press('Escape');
   await p.keyboard.press('j');
-  await w(p, 250);
-  await p.keyboard.press('w');
+  await w(p, 350);
+  await p.click('#reply');
+  await p.keyboard.type(' edit');
+  await w(p, 200);
+  await p.click('[data-a=say]');
   await w(p, 150);
   await p.click('#note');
   await p.keyboard.press('Control+Z');
