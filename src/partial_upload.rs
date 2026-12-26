@@ -106,10 +106,14 @@ impl Partial {
         .await?
     }
 
+    async fn sync(&self) -> io::Result<()> {
+        let file = self.file.clone();
+        rt::blocking(move || file.sync_all()).await?
+    }
+
     pub async fn publish(&self) -> io::Result<()> {
         let (file, path, final_path) = (self.file.clone(), self.path.clone(), self.final_path.clone());
         rt::blocking(move || {
-            file.sync_all()?;
             match fs::hard_link(&path, &final_path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -250,6 +254,9 @@ async fn finish(c: &mut Ctx, method: &str, link: &Link, part: &Partial) -> Reply
         }
         Err(e) => return io_error(c, &e),
     }
+    if let Err(e) = part.sync().await {
+        return io_error(c, &e);
+    }
     match files::save(link.owner, &link.name, &link.ctype, files::Source::Partial(part), link.size, Some(link)).await {
         Ok(files::Saved::Done(_, saved)) => {
             // The committed cleanup row covers a crash before this unlink.
@@ -282,17 +289,17 @@ pub async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
         return web::text(204, b"");
     }
     c.header("tus-resumable", VERSION);
+    if !matches!(method, "HEAD" | "PATCH" | "PUT" | "POST") {
+        c.header("allow", "HEAD, PATCH, PUT, POST, OPTIONS");
+        return web::error(c, 405, "method", "Use HEAD, PATCH or PUT on this upload link.");
+    }
+    let Some(link) = web::param(r.query, "t").and_then(Link::verify) else { return files::bad_link(c) };
     if (matches!(method, "HEAD" | "PATCH") || r.header("tus-resumable").is_some())
         && r.header("tus-resumable") != Some(VERSION)
     {
         c.header("tus-version", VERSION);
         return web::error(c, 412, "tus_version", "Send Tus-Resumable: 1.0.0.");
     }
-    if !matches!(method, "HEAD" | "PATCH" | "PUT" | "POST") {
-        c.header("allow", "HEAD, PATCH, PUT, POST, OPTIONS");
-        return web::error(c, 405, "method", "Use HEAD, PATCH or PUT on this upload link.");
-    }
-    let Some(link) = web::param(r.query, "t").and_then(Link::verify) else { return files::bad_link(c) };
     let size = link.size as u64;
     if method == "HEAD" {
         c.header("upload-length", &size.to_string());
@@ -320,13 +327,24 @@ pub async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
             Ok(_) => {}
             Err(e) => return io_error(c, &e),
         }
-    } else if method != "PATCH" && (size > files::SINGLE_BYTES || c.upload.len().is_some_and(|len| len != size)) {
-        return web::error(
-            c,
-            413,
-            "file_size",
-            "Send the declared number of bytes. For files over 95 MB, use PATCH in parts.",
-        );
+    } else {
+        if method != "PATCH" && size > files::SINGLE_BYTES {
+            return web::error(c, 413, "file_size", "Upload files over 95 MB with PATCH in parts.");
+        }
+        if method != "PATCH" && c.upload.len().is_some_and(|len| len != size) {
+            return web::error(c, 400, "file_size", "Send the declared number of bytes or resume with PATCH.");
+        }
+        if c.upload.len().is_some_and(|len| len > files::SINGLE_BYTES) {
+            return web::error(c, 413, "file_size", "This request exceeds the 95 MB request limit.");
+        }
+        if posted_offset > size {
+            return web::error(
+                c,
+                409,
+                "upload_offset",
+                "The offset exceeds the file size. Use HEAD to find where to resume.",
+            );
+        }
     }
     let reserve_result = reserve(&link).await;
     match reserve_result {
@@ -429,7 +447,9 @@ pub async fn create(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
             }
         }
         let link = Link::new(files::new_id(&mut db).await?, owner, draft, size, &ctype, clean_name(name), "");
-        Ok(Ok(link.descriptor(&mut db, None).await?))
+        let mut descriptor = link.descriptor(&mut db, None).await?;
+        descriptor.set("contentType", ctype.as_str());
+        Ok(Ok(descriptor))
     }
     .await;
     match result {

@@ -467,7 +467,7 @@ fn serial_uploads_and_ranges_are_private_and_limited() {
     let mut oversize = app.connect();
     write!(oversize, "POST /api/files HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\n{alice}content-type: image/png\r\nx-file-name: a.png\r\nexpect: 100-continue\r\ncontent-length: 99614721\r\n\r\n").unwrap();
     Answer::read(oversize).ok(413);
-    db.sql("INSERT INTO files (id, owner, name, ctype, bytes) VALUES ('quota', 2, 'fill', 'image/png', 10737418240)");
+    db.sql("INSERT INTO files (id, owner, name, ctype, bytes) SELECT 'quota-' || n, 2, 'fill', 'image/png', 1073741824 FROM generate_series(1,10) n");
     upload(&bob, "image/png", "over.png", "x").ok(413);
     drop(app);
     let app = App::start(&db);
@@ -1775,4 +1775,187 @@ fn serial_tus_resumes_after_a_disconnect_and_restart_and_excludes_other_writers(
     let got = app.send("GET", &blob, &owner, "").ok(200);
     assert_eq!(got.header("content-type"), "video/mp4");
     assert_eq!(mote_pg::sha256(got.body.as_bytes()), mote_pg::sha256(data.as_bytes()));
+}
+
+#[test]
+fn serial_media_limits_type_checks_inline_and_draft_conflicts() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    let draft = r#"{"plat":"x","status":"draft","text":"Test draft"}"#;
+    for id in ["open", "deleted", "posted"] {
+        app.doc("PUT", &format!("drafts/{id}"), &owner, draft).ok(200);
+    }
+    let bytes = "0000ftypisom";
+    let (deleted, _) = media_link(&app, &token, "deleted", "clip.mp4", bytes.len());
+    let (posted, _) = media_link(&app, &token, "posted", "clip.mp4", bytes.len());
+    app.doc("DELETE", "drafts/deleted", &owner, "").ok(200);
+    app.doc("PATCH", "drafts/posted", &owner, r#"{"status":"posted"}"#).ok(200);
+    assert!(app.send("PUT", &deleted, "", bytes).ok(409).body.contains("deleted"));
+    assert!(app.send("POST", &posted, "", bytes).ok(409).body.contains("posted"));
+    assert_eq!(std::fs::read_dir(db.data.join("files")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 0);
+    let bad = app
+        .call(&token, "add_media", r#"{"draft":"open","files":[{"id":"f","name":"f.png","size":1073741825}]}"#)
+        .ok(200);
+    assert!(!bad.body.contains("/upload?t="));
+    let bad = app
+        .call(
+            &token,
+            "add_media",
+            r#"{"draft":"open","files":[{"id":"f","name":"f.png","size":8,"data":"AAAAAAAAAAA="}]}"#,
+        )
+        .ok(200);
+    assert!(tool_error(&bad).contains("contents"));
+    let inline = app
+        .call(
+            &token,
+            "add_media",
+            r#"{"draft":"open","files":[{"id":"f","name":"f.png","size":8,"data":"iVBORw0KGgo="}]}"#,
+        )
+        .ok(200);
+    assert_eq!(objects(tool_data(&inline), "attached").len(), 1);
+    let (bad_type, _) = media_link(&app, &token, "open", "clip.mp4", 12);
+    app.send("PUT", &bad_type, "", "badbadbadbad").ok(415);
+    let (mismatch, _) = media_link(&app, &token, "open", "clip.mp4", 20);
+    app.send("PUT", &mismatch, "", bytes).ok(400);
+    assert_eq!(media_offset(&app, &mismatch), 0);
+    let (oversized, _) = media_link(&app, &token, "open", "clip.mp4", 1 << 30);
+    let headers = format!("{TUS}content-type: application/offset+octet-stream\r\nupload-offset: 0\r\n");
+    for framing in
+        ["content-length: 99614721\r\nexpect: 100-continue\r\n\r\n", "transfer-encoding: chunked\r\n\r\n5f00001\r\n"]
+    {
+        let mut io = app.connect();
+        write!(io, "PATCH {oversized} HTTP/1.1\r\nhost: engager.example\r\nconnection: close\r\n{headers}{framing}")
+            .unwrap();
+        io.shutdown(std::net::Shutdown::Write).unwrap();
+        Answer::read(io).ok(413);
+    }
+    media_patch(&app, &oversized, 0, bytes).ok(204);
+    db.sql("INSERT INTO files (id, owner, name, ctype, bytes) SELECT 'quota-' || n, 1, 'quota', 'video/mp4', 1073741824 FROM generate_series(1,9) n");
+    // The unfinished transfer reserves its full declared size, including bytes still to come.
+    let (reserved, _) = media_link(&app, &token, "open", "clip.mp4", bytes.len());
+    media_patch(&app, &reserved, 0, bytes).ok(413);
+}
+
+#[test]
+fn serial_agent_media_removal_respects_human_work_and_shared_references() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    let img = app
+        .send("POST", "/api/files", &format!("{owner}content-type: image/png\r\nx-file-name: f.png\r\n"), "synthetic")
+        .ok(200);
+    let id = string(&img.body, "id");
+    let blob = format!("/_blob/{id}");
+    let media = format!(r#"[{{"id":"{id}","type":"image/png","name":"f.png"}}]"#);
+    let body = format!(r#"{{"plat":"x","status":"draft","text":"Test","media":{media},"by":"Media Agent"}}"#);
+    for id in ["a", "b"] {
+        app.doc("PUT", &format!("drafts/{id}"), &owner, &body).ok(200);
+    }
+    app.doc("PUT", "posts/c", &owner, &format!(r#"{{"plat":"x","kind":"post","media":{media}}}"#)).ok(200);
+    let bad = app.call(&token, "remove_media", &format!(r#"{{"draft":"a","id":"{id}"}}"#)).ok(200);
+    assert!(tool_error(&bad).contains("asked"));
+    let removed =
+        app.call(&token, "remove_media", &format!(r#"{{"draft":"a","id":"{id}","user_asked":true}}"#)).ok(200);
+    assert_eq!(string(tool_data(&removed), "removed"), id);
+    let file_api = format!("/api/files/{id}");
+    app.send("DELETE", &file_api, &owner, "").ok(200);
+    app.send("GET", &blob, &owner, "").ok(200);
+    let deleted = app.call(&token, "delete_draft", r#"{"id":"b","user_asked":true}"#).ok(200);
+    assert_eq!(string(tool_data(&deleted), "deleted"), "b");
+    app.send("GET", &blob, &owner, "").ok(200);
+    app.doc("DELETE", "posts/c", &owner, "").ok(200);
+    app.doc("PUT", "drafts/d", &owner, &body).ok(200);
+    let deleted = app.call(&token, "delete_draft", r#"{"id":"d","user_asked":true}"#).ok(200);
+    assert_eq!(string(tool_data(&deleted), "deleted"), "d");
+    app.send("GET", &blob, &owner, "").ok(404);
+    assert!(!db.data.join("files").join(id).exists());
+}
+
+#[test]
+fn serial_media_command_runs_with_a_quoted_unicode_name() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    app.doc("PUT", "drafts/clip", &owner, r#"{"plat":"x","status":"draft","text":"A test clip"}"#).ok(200);
+    let name = "lé clip's.mp4";
+    let size = 70 << 20;
+    let mut file = std::fs::File::create(db.data.join(name)).unwrap();
+    file.write_all(b"0000ftypisom").unwrap();
+    file.set_len(size as u64).unwrap();
+    drop(file);
+    let (path, command) = media_link(&app, &token, "clip", name, size);
+    // Seed a non-aligned offset so the command must recover an interrupted part.
+    media_patch(&app, &path, 0, "0000ftypisom").ok(204);
+    let command = command.replace(PUBLIC, &format!("http://127.0.0.1:{}", app.port));
+    for _ in 0..2 {
+        let output = Command::new("sh").arg("-c").arg(&command).current_dir(&db.data).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    assert_eq!(media_offset(&app, &path), size);
+    let answer = app.send("PUT", &path, "", "").ok(200);
+    let final_file = db.data.join("files").join(string(&answer.body, "id"));
+    let sha = |file: &std::path::Path| Command::new("sha256sum").arg(file).output().unwrap().stdout[..64].to_vec();
+    assert_eq!(sha(&final_file), sha(&db.data.join(name)));
+}
+
+#[test]
+fn large_file_constraint_accepts_exactly_one_gibibyte() {
+    let db = Scratch::new();
+    let _app = App::start(&db);
+    db.account(1);
+    db.sql(
+        "INSERT INTO files (id, owner, name, ctype, bytes) VALUES ('exact', 1, 'test.mp4', 'video/mp4', 1073741824)",
+    );
+    db.sql("DO $$ BEGIN UPDATE files SET bytes = 1073741825 WHERE id = 'exact'; RAISE EXCEPTION 'a file larger than 1 GiB was accepted'; EXCEPTION WHEN check_violation THEN NULL; END $$");
+}
+
+#[test]
+fn serial_media_token_expiry_and_owner_are_enforced() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    db.account(2);
+    app.doc("PUT", "drafts/first", &owner, r#"{"plat":"x","status":"draft","text":"Test draft"}"#).ok(200);
+    let data = "0000ftypisom";
+    let sign = |owner: i64, expires: u64| {
+        let payload = format!(
+            r#"{{"v":1,"id":"00000000000000000000000000000001","owner":{owner},"draft":"first","expires":{expires},"size":12,"type":"video/mp4","name":"t.mp4","by":"Test Client"}}"#
+        );
+        let encoded = b64(payload.as_bytes());
+        let key = mote::hash::hmac_sha256(&[0; 32], b"engager/media-upload/v1");
+        let mac = b64(&mote::hash::hmac_sha256(&key, encoded.as_bytes()));
+        format!("/upload?t={encoded}.{mac}")
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    assert!(app.send("PUT", &sign(1, now - 1), "", data).ok(403).body.contains("add_media"));
+    app.send("PUT", &sign(2, now + 60), &owner, data).ok(409);
+    let state = app.sync(&owner, 0).body;
+    assert!(!state.contains("t.mp4"));
+    assert_eq!(std::fs::read_dir(db.data.join("files")).unwrap().count(), 0);
+}
+
+#[test]
+fn serial_cleanup_reclaims_an_expired_partial_upload() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    app.doc("PUT", "drafts/clip", &owner, r#"{"plat":"x","status":"draft","text":"Test"}"#).ok(200);
+    let (path, _) = media_link(&app, &token, "clip", "clip.mp4", 20);
+    media_patch(&app, &path, 0, "0000ftyp").ok(204);
+    assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 1);
+    drop(app);
+    db.sql("UPDATE file_cleanup SET after = now() - interval '1 second' WHERE id LIKE 'partial:%'");
+    let app = App::start(&db);
+    let start = Instant::now();
+    while media_offset(&app, &path) != 0 {
+        assert!(start.elapsed() < Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 0);
 }
