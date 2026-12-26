@@ -39,8 +39,8 @@ pub static TOOLS: [Tool; 16] = [
     Tool {
         name: r#"add_targets"#,
         title: "",
-        description: r#"Adds posts worth replying to, each with a drafted reply. They appear in the user's Replies at once. A post already saved is skipped and reported, also when its link is spelled differently. For past batches, send the day and status."#,
-        input: r#"{"type":"object","properties":{"targets":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Link to the post"},"name":{"type":"string","description":"Author name"},"handle":{"type":"string","description":"Handle without @"},"role":{"type":"string","description":"What they do"},"followers":{"type":"integer"},"posted":{"type":"string","description":"Date of the post, YYYY-MM-DD"},"text":{"type":"string","description":"Full text of the post. Leave it out when you only have a summary, and put that in why"},"why":{"type":"string","description":"Why this one, one sentence. Required without text"},"reply":{"type":"string","description":"The reply to suggest"},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD, when it differs from the others"},"status":{"type":"string","description":"Default todo","enum":["todo","done","skipped"]}},"required":["url","name","reply"],"additionalProperties":false},"minItems":1,"maxItems":50},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD. Default today, UTC"}},"required":["targets"],"additionalProperties":false}"#,
+        description: r#"Adds posts worth replying to, each with a drafted reply. Send both the complete post in text and a summary. They appear in the user's Replies at once. A post already saved is skipped and reported, also when its link is spelled differently. For past batches, send the day and status."#,
+        input: r#"{"type":"object","properties":{"targets":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Link to the post"},"name":{"type":"string","description":"Author name"},"handle":{"type":"string","description":"Handle without @"},"role":{"type":"string","description":"What they do"},"followers":{"type":"integer"},"posted":{"type":"string","description":"Date of the post, YYYY-MM-DD"},"text":{"type":"string","description":"The whole post, word for word, with its line breaks. Expand “see more” first. Never a shortened version. When you cannot get all of it, leave text out and send summary"},"summary":{"type":"string","description":"What the post says, in one to three sentences. It goes next to the full text","maxLength":600},"why":{"type":"string","description":"Why this person or post is worth a reply, in one sentence"},"reply":{"type":"string","description":"The reply to suggest"},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD, when it differs from the others"},"status":{"type":"string","description":"Default todo","enum":["todo","done","skipped"]}},"required":["url","name","reply"],"additionalProperties":false},"minItems":1,"maxItems":50},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD. Default today, UTC"}},"required":["targets"],"additionalProperties":false}"#,
         output: None,
         hints: WRITE,
         streams: false,
@@ -99,8 +99,8 @@ pub static TOOLS: [Tool; 16] = [
     Tool {
         name: r#"list_targets"#,
         title: "",
-        description: r#"Lists saved replies with short fields. Use feedback to find unlearned feedback."#,
-        input: r#"{"type":"object","properties":{"status":{"type":"string","description":"Which replies to list","enum":["todo","done","skipped","feedback"]},"day":{"type":"string","description":"Day, YYYY-MM-DD"},"platform":{"type":"string","description":"Platform","enum":["linkedin","x"]},"limit":{"type":"integer","minimum":1,"maximum":200,"default":20,"description":"Targets a page, at most 200"},"before":{"type":"string","description":"The \"before\" value of the previous page. Start again without it after changing days"}},"required":[],"additionalProperties":false}"#,
+        description: r#"Lists saved replies with short fields, newest first. Use status "feedback" to find unlearned feedback. Use needs "text" or "summary" to find posts missing those fields, then add them with update_target."#,
+        input: r#"{"type":"object","properties":{"status":{"type":"string","description":"Which replies to list","enum":["todo","done","skipped","feedback"]},"needs":{"type":"string","description":"Only targets without the full text of the post, or without a summary","enum":["text","summary"]},"day":{"type":"string","description":"Day, YYYY-MM-DD"},"platform":{"type":"string","description":"Platform","enum":["linkedin","x"]},"limit":{"type":"integer","minimum":1,"maximum":200,"default":20,"description":"Targets a page, at most 200"},"before":{"type":"string","description":"The \"before\" value of the previous page. Start again without it after changing days"}},"required":[],"additionalProperties":false}"#,
         output: None,
         hints: Hints::READ,
         streams: false,
@@ -109,7 +109,7 @@ pub static TOOLS: [Tool; 16] = [
     Tool {
         name: r#"get_target"#,
         title: "",
-        description: r#"One target in full: the whole text, feedback, and the status changes made by agents."#,
+        description: r#"One target in full, including the whole post, summary, reply, feedback and agent status history."#,
         input: r#"{"type":"object","properties":{"id":{"type":"string","description":"Target id"}},"required":["id"],"additionalProperties":false}"#,
         output: None,
         hints: Hints::READ,
@@ -119,8 +119,8 @@ pub static TOOLS: [Tool; 16] = [
     Tool {
         name: r#"update_target"#,
         title: "",
-        description: r#"Corrects a target. A new reply or why works only on a todo target whose reply the user has not edited. The id stays the same when the day changes."#,
-        input: r#"{"type":"object","properties":{"id":{"type":"string","description":"Target id"},"reply":{"type":"string","description":"New reply to suggest"},"why":{"type":"string","description":"Why this one, one sentence"},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD"},"url":{"type":"string","description":"Link to the post"},"name":{"type":"string","description":"Author name"},"handle":{"type":"string","description":"Handle without @"},"role":{"type":"string","description":"What they do"},"followers":{"type":"integer"},"posted":{"type":"string","description":"Date of the post, YYYY-MM-DD"},"text":{"type":"string","description":"Full text of the post"}},"required":["id"],"additionalProperties":false}"#,
+        description: r#"Corrects a target. Add full text and a summary at any time, including after the user edits or posts a reply. A new reply or why works only on a todo target whose reply the user has not edited. The id stays the same when the day changes."#,
+        input: r#"{"type":"object","properties":{"id":{"type":"string","description":"Target id"},"reply":{"type":"string","description":"New reply to suggest"},"why":{"type":"string","description":"Why this person or post is worth a reply, in one sentence"},"day":{"type":"string","description":"Day of the batch, YYYY-MM-DD"},"url":{"type":"string","description":"Link to the post"},"name":{"type":"string","description":"Author name"},"handle":{"type":"string","description":"Handle without @"},"role":{"type":"string","description":"What they do"},"followers":{"type":"integer"},"posted":{"type":"string","description":"Date of the post, YYYY-MM-DD"},"text":{"type":"string","description":"The whole post, word for word, with its line breaks. Expand “see more” first. Never a shortened version. When you cannot get all of it, leave text out and send summary"},"summary":{"type":"string","description":"What the post says, in one to three sentences. It goes next to the full text","maxLength":600}},"required":["id"],"additionalProperties":false}"#,
         output: None,
         hints: WRITE,
         streams: false,

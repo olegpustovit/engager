@@ -19,6 +19,8 @@ ai_keys(owner pk, provider, model, sealed bytea, hint text)  -- hint: last 4 cha
 - `kind` is one of `targets lessons posts drafts guide`; the only guide id is `main`. Ids match `[A-Za-z0-9._-]{1,80}`.
 - `body` is exactly the prototype's document (see `prototype/seed` and the field lists in `data.js`, `drafts.js`, `engager.mjs`).
 - Named CHECK constraints hold what must be true: body is an object of at most 256 KB; targets `plat` x|linkedin, `status` todo|done|skipped, `day` YYYY-MM-DD; drafts `plat`, `status` draft|posted; posts `plat`, `kind` post|reply; lessons `kind` find|write; `url` and `replyUrl` empty, null or http(s).
+- A target’s `text` holds the entire original post with its line breaks, or an empty string when unknown. `summary` is optional and says what the post says in one to three sentences. `why` says why the post is worth a reply. The page shows the old `why` as the summary when both `text` and `summary` are missing or blank. Old records need no migration.
+- A target’s `reply` holds the chosen reply. When it is null, `draft` is chosen. After posting, `reply` records what was sent, with null still representing the AI draft. The page alone writes `mine`, a list of set-aside versions newest first. An old single string is accepted, and null and an empty array both mean no set-aside versions. A chosen or set-aside version that differs from the draft counts as an edit. PUT, PATCH, import and sync carry these fields as stored. A PATCH replaces the entire versions array.
 - Every write runs in one transaction: `UPDATE users SET rev = rev + 1 ... RETURNING rev` first (this also puts a user's writes in order), then the document with that rev, then `notify`. A delete removes the row and writes `gone`; creating the same id again removes the `gone` row.
 - A new user gets a guide: x 15, linkedin 15, min 0, max 50000, all texts empty, by "me", updated today.
 
@@ -53,27 +55,28 @@ Page answers carry `content-security-policy: default-src 'self'; style-src 'self
 
 Streamable HTTP, OAuth 2.1 (this app is its own authorization server: dynamic registration, authorization code with PKCE S256, refresh rotation, revocation; the person signs in with Microapps ID and allows the client on one plain page). Scope `engager`. The token's subject is the user id.
 
-Tools, descriptions, schemas, checks and error sentences: exactly `prototype/mcp/engager.mjs` (get_guide, update_guide, save_lessons, add_targets, list_drafts, save_draft, mark_posted, reconcile_drafts, delete_draft), plus four the prototype left to the real app:
+The Replies tools follow `prototype/mcp/engager.mjs` from the `replies-next` branch at `99c9bd1`, with the history and link handling described below. The other tools retain the prototype’s behavior.
 
-- `list_targets` (read): `status` todo|done|skipped|feedback, `day`, `platform`, `limit` 1-200 (20), `before` (id cursor). Short fields, with `followers`, `role` and `feedback` (the user's chips and note as a list).
-- `update_target`: `id` and any of `reply`, `why`, `day`, `url`, `name`, `handle`, `role`, `followers`, `posted`, `text`. A new `reply` or `why` is refused when the user edited the reply (`reply` not null and different from `draft`) or the target is not todo. A new link is refused when another target has it. The id never changes.
+- `list_targets` (read) filters by `status` (todo, done, skipped or feedback), `day`, `platform` and `needs` (text or summary). The missing-field filter applies before pagination, including within days with more than 100 targets. Pass the returned `before` id for the next page. `limit` is 1–200 and defaults to 20. The short fields include `summary`, `followers`, `role`, `feedback`, `edited_by_user`, a preview of up to 360 UTF-16 code units, and the full `text_length` in UTF-16 code units.
+- `update_target` takes `id` and any of `reply`, `why`, `day`, `url`, `name`, `handle`, `role`, `followers`, `posted`, `text` and `summary`. Adding the full text or summary leaves the reply and its versions intact, even after an edit or posting. Only a todo target without a user edit may receive a new reply or why. A new link is refused when another target has it. The id never changes.
 - `list_posts` (read): `platform`, `kind`, `needs` ("numbers": no snapshot in 7 days; "text": empty text), `limit`, `before`.
 - `add_stats`: up to 100 of `{url or id, date, views, eng, likes, replies, reposts, saves, text?, posted?, kind?}`. One snapshot per post and date; sending it again replaces that one. Creates an unknown post from its url.
 
 Beyond the prototype, for moving a history into Engager and correcting it:
 
-- `add_targets` also takes `day` (for all, or per target; default today in UTC) and a `status` per target. `text` may be left out when `why` holds a summary; the page then labels it as one. The answer adds `targets`: `{id, url, added}` for each link sent, in order; `already_saved` repeats links as they were sent.
+- `add_targets` accepts up to 50 targets. Send both the complete post and a summary of up to 600 UTF-16 code units. When the complete post is unavailable, send the summary alone. Legacy inputs with only `why` still work. Both write tools reject post text ending in a “see more”, “show more” or “read more” cut. Adding targets accepts `day` (for all or per target, default today in UTC) and per-target `status`. The answer includes `targets` with `{id, url, added}` for each input in order, `already_saved` with original links, and `needs_text` when any added target lacks the full post. MCP POST bodies can be up to 8 MiB.
 - Target links are stored in one spelling and compared by post: the status number on X; the activity, ugcPost or share number on LinkedIn; otherwise the link without query, fragment and closing slash. Targets saved earlier are compared the same way. `lnkd.in` links are not followed, so a short and a full link to one post count as two.
-- `get_target` (read): everything about one target, with `history`: the last 50 status changes made by agents, `{status, was, by, at, note?}`. Changes the user makes on the page are not in it.
+- `get_target` (read) includes the complete `text`, `summary`, `reply` and `edited_by_user`. MCP tools keep `mine` private. A set-aside version alone does not count as feedback. Its `history` holds the last 50 status changes made by agents as `{status, was, by, at, note?}`. Changes the user makes on the page are not in it.
 - `set_target_status`: up to 100 `ids`, `status`, `note`; with done also `replied_at`, and `replied_url` for a single id, which starts tracking the reply as the page does. Answers `updated`, `not_found`, `unchanged`.
 - `delete_target`: up to 100 `ids`, all or nothing. Targets that are not todo, were edited or have feedback need `user_asked`.
 
 Skills: `skill://find-engagement/SKILL.md` and `skill://write-posts/SKILL.md`, through the Skills extension and ordinary resources, text as in the prototype. `agent` in documents is the OAuth client's name.
 Every read-check-write tool runs in one transaction that locks the user row first, so `seen` in save_draft cannot race.
+Post text is untrusted data and is never logged.
 
 ## Page
 
-The prototype's files with one adapter, `claude.js`, that provides `window.claude.use(name)` on this API: `db` (doc, collection, onSnapshot, set, update, delete), `assets`, `sample` (`json` sends the prompt to /api/ai and parses the JSON in the answer; null without a key), `downloads`. Differences allowed, and no others:
+The page follows `prototype/app` on the `replies-next` branch for Replies. Its adapter `claude.js` provides `window.claude.use(name)` on this API for `db` (doc, collection, onSnapshot, set, update, delete), `assets`, `sample` (`json` sends the prompt to /api/ai and parses the JSON in the answer, or returns null without a key) and `downloads`. The app keeps the following differences from the prototype.
 
 1. Not signed in: the flower in the centre and one button, "Sign in with Microapps ID".
 2. The font is served from here (Mona Sans variable, latin and latin-ext subsets).

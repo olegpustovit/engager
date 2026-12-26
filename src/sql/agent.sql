@@ -1,4 +1,4 @@
--- name: targets(owner, status?, day?, platform?, before?, limit) -> Document
+-- name: targets(owner, status?, day?, platform?, before?, limit, needs?) -> Document
 WITH anchor AS (SELECT body->>'day' AS day, id FROM docs WHERE owner = $1 AND kind = 'targets' AND id = $5::text)
 SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs
 WHERE owner = $1 AND kind = 'targets'
@@ -10,6 +10,8 @@ WHERE owner = $1 AND kind = 'targets'
         coalesce(body#>>'{fb,note}', '') ~ '[^[:space:]]' OR
         (body->>'reply' IS NOT NULL AND body->'reply' IS DISTINCT FROM body->'draft')
     )))
+    -- Match String.trim() in the prototype, including nonbreaking spaces and BOM.
+    AND ($7::text IS NULL OR btrim(coalesce(body->>$7, ''), U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') = '')
 ORDER BY body->>'day' DESC, id DESC LIMIT $6;
 
 -- name: target_urls(owner)

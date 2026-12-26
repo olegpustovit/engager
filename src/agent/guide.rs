@@ -23,7 +23,14 @@ fn lesson_lines(lessons: &[Doc], kind: &str) -> String {
 }
 
 pub fn edited(target: &V) -> bool {
-    !matches!(target.get("reply"), V::Null) && target.get("reply").as_json() != target.get("draft").as_json()
+    let mine = target.get("mine");
+    let draft = target.get("draft").string();
+    selected_edit(target).is_some()
+        || mine.array().unwrap_or(std::slice::from_ref(mine)).iter().filter_map(V::string).any(|s| Some(s) != draft)
+}
+
+fn selected_edit(target: &V) -> Option<&str> {
+    target.get("reply").string().filter(|reply| Some(*reply) != target.get("draft").string())
 }
 
 /// What the user said about a target: the chips they chose, then their own words.
@@ -41,17 +48,17 @@ pub fn notes(target: &V) -> Vec<&str> {
 fn feedback(targets: &[Doc]) -> String {
     let mut lines = Vec::new();
     for t in targets {
-        let changed = edited(&t.body);
+        let changed = selected_edit(&t.body);
         let notes = notes(&t.body).join(". ");
-        if t.body.get("learned").truthy() || (!changed && notes.is_empty()) {
+        if t.body.get("learned").truthy() || (changed.is_none() && notes.is_empty()) {
             continue;
         }
         let mut line = format!("- {} ({}): {notes}", t.id, t.body.s("name"));
-        if changed {
+        if let Some(changed) = changed {
             line.push_str(&format!(
                 "\n  - Draft: {}\n  - Changed to: {}",
                 t.body.get("draft").as_json(),
-                t.body.get("reply").as_json()
+                V::from(changed).as_json()
             ));
         }
         lines.push(line);

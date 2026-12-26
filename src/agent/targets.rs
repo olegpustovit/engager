@@ -18,6 +18,30 @@ async fn find(store: &mut Store<'_>, id: &str) -> Result<Doc> {
     store.get("targets", id).await?.ok_or_else(|| missing(id))
 }
 
+fn whole(text: &str, field: &str) -> Result<()> {
+    let text = trim(text).as_bytes();
+    for ending in ["see more", "show more", "read more"] {
+        if text[text.len().saturating_sub(ending.len())..].eq_ignore_ascii_case(ending.as_bytes()) {
+            return Err(fix(format!(
+                "{field} ends with \"{ending}\", so the post is cut off. Expand it and send all of it, or leave text out and send summary."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn write_error(id: &str, error: super::Error) -> super::Error {
+    match error {
+        super::Error::Db(e) if e.constraint() == Some("docs_body") => {
+            fix(format!("Target {id} is too large. A document can be at most 256 KB."))
+        }
+        super::Error::Db(e) if e.sqlstate() == Some("22P05") => {
+            fix(format!("Target {id} contains a character PostgreSQL cannot store."))
+        }
+        other => other,
+    }
+}
+
 /// The saved targets among these links, by key. It compares keys, so links saved in another spelling count too.
 async fn saved(store: &mut Store<'_>, links: &[Link]) -> Result<HashMap<String, String>> {
     let mut found = HashMap::new();
@@ -69,13 +93,16 @@ pub async fn add(store: &mut Store<'_>, args: &V) -> Result<V> {
         if t.get("day").string().is_some_and(|day| !date(day)) {
             return Err(fix(format!("targets[{i}].day must be a date in YYYY-MM-DD format.")));
         }
-        if t.get("text").string().is_none() && trim(t.s("why")).is_empty() {
-            return Err(fix(format!("targets[{i}] needs the text of the post, or why when you only have a summary.")));
+        whole(t.s("text"), &format!("targets[{i}].text"))?;
+        if ["text", "summary", "why"].into_iter().all(|field| trim(t.s(field)).is_empty()) {
+            return Err(fix(format!(
+                "targets[{i}] needs the text of the post. When you cannot get all of it, send summary."
+            )));
         }
     }
     let mut known = saved(store, &links).await?;
     let mut numbers = HashMap::new();
-    let (mut added, mut already, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut added, mut already, mut all, mut bare) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (t, link) in targets.iter().zip(links) {
         if let Some(id) = known.get(&link.key) {
             already.push(t.s("url").into());
@@ -97,6 +124,8 @@ pub async fn add(store: &mut Store<'_>, args: &V) -> Result<V> {
             }
         };
         numbers.insert((day, pl), n);
+        let text = t.s("text");
+        let text = if trim(text).is_empty() { "" } else { text };
         let mut body = V::object([
             ("day", day.into()),
             ("n", n.into()),
@@ -107,8 +136,8 @@ pub async fn add(store: &mut Store<'_>, args: &V) -> Result<V> {
             ("fol", t.get("followers").clone()),
             ("url", link.url.as_str().into()),
             ("posted", t.s("posted").into()),
-            // The page shows why as the agent's summary when there is no text.
-            ("text", t.s("text").into()),
+            ("text", text.into()),
+            ("summary", trim(t.s("summary")).into()),
             ("why", t.s("why").into()),
             ("draft", t.get("reply").clone()),
             ("reply", V::Null),
@@ -119,21 +148,30 @@ pub async fn add(store: &mut Store<'_>, args: &V) -> Result<V> {
             let history = history(&V::Null, status, "", store);
             body.set("history", history);
         }
-        store.put("targets", &id, &body).await?;
+        store.put("targets", &id, &body).await.map_err(|e| write_error(&id, e))?;
         added.push(id.as_str().into());
+        if text.is_empty() {
+            bare.push(id.as_str().into());
+        }
         all.push(V::object([("id", id.as_str().into()), ("url", link.url.into()), ("added", true.into())]));
         known.insert(link.key, id);
     }
-    Ok(V::object([("added", added.into()), ("already_saved", already.into()), ("targets", all.into())]))
+    let mut result = V::object([("added", added.into()), ("already_saved", already.into()), ("targets", all.into())]);
+    if !bare.is_empty() {
+        result.set("needs_text", bare);
+    }
+    Ok(result)
 }
 
 fn brief(id: &str, body: &V) -> V {
-    let mut short = body.project(&[
-        "day", "status", "url", "name", "handle", "role", "posted", "why", "draft", "reply", "fb", "learned",
-    ]);
+    let mut short =
+        body.project(&["day", "status", "url", "name", "handle", "role", "posted", "why", "draft", "fb", "learned"]);
     short.set("id", id);
     short.set("platform", body.s("plat"));
     short.set("followers", body.get("fol").clone());
+    short.set("summary", body.s("summary"));
+    short.set("reply", body.get("reply").clone());
+    short.set("edited_by_user", guide::edited(body));
     short.set("feedback", guide::notes(body).into_iter().map(V::from).collect::<Vec<_>>());
     short
 }
@@ -153,10 +191,18 @@ pub async fn list(store: &mut Store<'_>, args: &V) -> Result<V> {
         args.get("platform").string(),
         before,
         limit + 1,
+        args.get("needs").string(),
         |row| {
             if let Some(body) = V::parse(row.body.0) {
                 let mut short = brief(row.id, &body);
-                short.set("text", body.s("text").chars().take(360).collect::<String>());
+                let text = body.s("text");
+                let mut units = 0;
+                let end = text.char_indices().find_map(|(i, c)| {
+                    units += c.len_utf16();
+                    (units > 360).then_some(i)
+                });
+                short.set("text", &text[..end.unwrap_or(text.len())]);
+                short.set("text_length", text.encode_utf16().count());
                 list.push(short);
             }
         },
@@ -179,11 +225,21 @@ pub async fn get(store: &mut Store<'_>, args: &V) -> Result<V> {
 pub async fn update(store: &mut Store<'_>, args: &V) -> Result<V> {
     let id = args.s("id");
     let target = find(store, id).await?.body;
+    if let Some(text) = args.get("text").string() {
+        if trim(text).is_empty() {
+            return Err(fix(format!("Target {id}: text is empty. Leave it out to keep what is saved.")));
+        }
+        whole(text, &format!("Target {id} text"))?;
+    }
+    let summary = args.get("summary").string().map(trim);
+    if summary == Some("") {
+        return Err(fix(format!("Target {id}: summary is empty. Leave it out to keep what is saved.")));
+    }
     let mut patch = args.project(&["why"]);
     if let Some(reply) = args.get("reply").string() {
         patch.set("draft", reply);
         if !matches!(target.get("reply"), V::Null) {
-            patch.set("reply", reply);
+            patch.set("reply", V::Null);
         }
     }
     let suggests = patch.fields().is_some_and(|fields| !fields.is_empty());
@@ -197,6 +253,9 @@ pub async fn update(store: &mut Store<'_>, args: &V) -> Result<V> {
         patch.set("by", store.by);
     }
     patch.overlay(args.project(&["name", "handle", "role", "posted", "text"]));
+    if let Some(summary) = summary {
+        patch.set("summary", summary);
+    }
     if let Some(followers) = args.field("followers") {
         patch.set("fol", followers.clone());
     }
@@ -227,7 +286,7 @@ pub async fn update(store: &mut Store<'_>, args: &V) -> Result<V> {
         // The number orders a day's posts, so it has to be free on the new day.
         patch.set("n", last_number(store, day, pl).await? + 1);
     }
-    store.patch("targets", id, &patch).await?;
+    store.patch("targets", id, &patch).await.map_err(|e| write_error(id, e))?;
     Ok(V::object([("updated", id.into())]))
 }
 

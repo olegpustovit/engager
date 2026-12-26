@@ -521,6 +521,52 @@ fn tool_data(answer: &Answer) -> &str {
     nested(result, "structuredContent")
 }
 
+fn tool_error(answer: &Answer) -> String {
+    let result = nested(&answer.body, "result");
+    assert!(matches!(field(result, "isError"), Val::Bool(true)));
+    let mut error = None;
+    j::array(nested(result, "content").as_bytes(), |item| {
+        if let Val::Raw(item) = item {
+            error = Some(string(item, "text"));
+        }
+        true
+    })
+    .unwrap();
+    error.unwrap()
+}
+
+fn target(answer: &Answer) -> &str {
+    nested(tool_data(answer), "target")
+}
+
+fn synced_target<'a>(sync: &'a Answer, id: &str) -> &'a str {
+    let mut target = None;
+    j::array(nested(&sync.body, "docs").as_bytes(), |doc| {
+        let Val::Raw(tuple) = doc else { return false };
+        let mut fields = Vec::new();
+        j::array(tuple.as_bytes(), |val| {
+            fields.push(val);
+            true
+        })
+        .unwrap();
+        if let [Val::Str(kind), Val::Str(found), Val::Raw(body)] = fields.as_slice()
+            && kind == "targets"
+            && found == id
+        {
+            assert!(target.replace(*body).is_none());
+        }
+        true
+    })
+    .unwrap();
+    target.unwrap_or_else(|| panic!("No synced target {id}"))
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = Vec::new();
+    j::str(&mut out, text.as_bytes());
+    String::from_utf8(out).unwrap()
+}
+
 #[test]
 fn oauth_connections_and_mcp_tools_are_owner_scoped() {
     let db = Scratch::new();
@@ -767,6 +813,279 @@ fn mcp_targets_can_be_migrated_corrected_and_deleted() {
     let gone = data("delete_target", &format!(r#"{both},"user_asked":true}}"#));
     assert_eq!(nested(&gone, "deleted"), r#"["2026-12-20-x-01","old"]"#);
     assert!(call("get_target", r#"{"id":"old"}"#).body.contains("There is no target old"));
+}
+
+#[test]
+fn serial_mcp_targets_keep_post_text_and_protect_user_versions() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let (alice, bob) = (db.account(1), db.account(2));
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let (_, other, _) = connect_agent(&app, &bob, "Other");
+    let call = |name: &str, args: &str| app.call(&token, name, args).ok(200);
+    let full = " First line.\r\n\r\nSecond line: <b>текст & 🌻</b>\n ";
+    let text = quoted(full);
+    let add = call(
+        "add_targets",
+        &format!(
+            r#"{{"day":"2026-03-16","targets":[
+            {{"url":"https://x.com/a/status/401","name":"A","reply":"Draft A","text":{text},"summary":"  Two statements.  ","why":"Relevant."}},
+            {{"url":"https://x.com/b/status/402","name":"B","reply":"Draft B","summary":"Only the gist."}},
+            {{"url":"https://x.com/c/status/403","name":"C","reply":"Draft C","why":"old-style summary"}}
+        ]}}"#
+        ),
+    );
+    assert_eq!(nested(tool_data(&add), "needs_text"), r#"["2026-03-16-x-02","2026-03-16-x-03"]"#);
+    let get = |id| call("get_target", &format!(r#"{{"id":"{id}"}}"#));
+    let first = get("2026-03-16-x-01");
+    let first = target(&first);
+    assert_eq!(string(first, "text"), full);
+    assert_eq!(string(first, "summary"), "Two statements.");
+    assert_eq!(string(first, "why"), "Relevant.");
+    let legacy = get("2026-03-16-x-03");
+    let legacy = target(&legacy);
+    assert_eq!(string(legacy, "text"), "");
+    assert_eq!(string(legacy, "summary"), "");
+    assert_eq!(string(legacy, "why"), "old-style summary");
+
+    let edited = "2026-03-16-x-02";
+    let mine = "2026-03-16-x-01";
+    let before = app
+        .doc(
+            "PATCH",
+            &format!("targets/{edited}"),
+            &alice,
+            r#"{"reply":"My reply","fb":{"note":"Mine"},"learned":true,"by":"reader"}"#,
+        )
+        .ok(200);
+    let since = number(&before.body, "rev");
+    let update = call("update_target", &format!(r#"{{"id":"{edited}","text":{text},"summary":"  New summary.  "}}"#));
+    assert_eq!(string(tool_data(&update), "updated"), edited);
+    let delta = app.sync(&alice, since);
+    let changed = synced_target(&delta, edited);
+    assert_eq!(string(changed, "text"), full);
+    assert_eq!(string(changed, "summary"), "New summary.");
+    assert_eq!(string(changed, "reply"), "My reply");
+    assert_eq!(string(changed, "draft"), "Draft B");
+    assert_eq!(string(changed, "by"), "reader");
+    assert_eq!(string(nested(changed, "fb"), "note"), "Mine");
+    assert!(matches!(field(changed, "learned"), Val::Bool(true)));
+    assert!(!delta.body.contains(mine));
+
+    for versions in [r#""Set aside""#, r#"["Set aside","Older"]"#] {
+        app.doc("PATCH", &format!("targets/{mine}"), &alice, &format!(r#"{{"mine":{versions}}}"#)).ok(200);
+        let saved = get(mine);
+        let saved = target(&saved);
+        assert!(matches!(field(saved, "edited_by_user"), Val::Bool(true)));
+        assert!(matches!(field(saved, "reply"), Val::Null));
+        assert!(!saved.contains("Set aside") && !saved.contains(r#""mine":"#));
+        for field in ["reply", "why"] {
+            let error = tool_error(&call("update_target", &format!(r#"{{"id":"{mine}","{field}":"Overwrite"}}"#)));
+            assert!(error.contains(mine) && error.contains("user edited"));
+        }
+        let error = tool_error(&call("delete_target", &format!(r#"{{"ids":["{mine}"]}}"#)));
+        assert!(error.contains(mine) && error.contains("Nothing was deleted"));
+    }
+    let feedback = call("list_targets", r#"{"status":"feedback"}"#);
+    assert_eq!(nested(tool_data(&feedback), "targets"), "[]");
+    let listed = call("list_targets", r#"{"status":"todo"}"#);
+    assert!(tool_data(&listed).contains(r#""edited_by_user":true"#));
+    assert!(!tool_data(&listed).contains("Set aside"));
+    let guide = call("get_guide", r#"{"skill":"find-engagement"}"#);
+    for phrase in ["word for word", r#"needs \"text\""#] {
+        assert!(guide.body.contains(phrase));
+    }
+    assert!(!guide.body.contains("Set aside"));
+
+    let done = call("set_target_status", &format!(r#"{{"ids":["{mine}"],"status":"done"}}"#));
+    assert!(nested(tool_data(&done), "updated").contains(mine));
+    let filled = call("update_target", &format!(r#"{{"id":"{mine}","text":{text},"summary":"Fixed."}}"#));
+    assert_eq!(string(tool_data(&filled), "updated"), mine);
+    let saved = get(mine);
+    let saved = target(&saved);
+    assert_eq!(string(saved, "status"), "done");
+    let sync = app.sync(&alice, 0);
+    assert_eq!(nested(synced_target(&sync, mine), "mine").replace(", ", ","), r#"["Set aside","Older"]"#);
+    assert!(matches!(field(saved, "reply"), Val::Null));
+    assert_eq!(string(saved, "draft"), "Draft A");
+    assert_eq!(string(saved, "why"), "Relevant.");
+    assert_eq!(string(saved, "summary"), "Fixed.");
+    assert!(tool_error(&call("update_target", &format!(r#"{{"id":"{mine}","why":"Other"}}"#))).contains("not todo"));
+
+    for name in ["get_target", "update_target"] {
+        let update = if name == "update_target" { r#", "text":"Other""# } else { "" };
+        let foreign = app.call(&other, name, &format!(r#"{{"id":"{mine}"{update}}}"#)).ok(200);
+        assert!(tool_error(&foreign).contains("There is no target"));
+    }
+    let foreign = app.call(&other, "list_targets", r#"{"needs":"text"}"#).ok(200);
+    assert_eq!(nested(tool_data(&foreign), "targets"), "[]");
+    assert!(!app.sync(&bob, 0).body.contains("Set aside"));
+
+    let cut = |s| format!(r#"{{"id":"{edited}","text":{}}}"#, quoted(s));
+    for input in ["Post… see more", "Post ...SHOW MORE\u{a0}", "Post read more\n"] {
+        let error = tool_error(&call("update_target", &cut(input)));
+        assert!(error.contains(edited) && error.contains("cut off"));
+    }
+    assert!(tool_error(&call("update_target", &cut("\n\u{feff}"))).contains("text is empty"));
+    let empty = call("update_target", &format!(r#"{{"id":"{edited}","summary":"  "}}"#));
+    assert!(tool_error(&empty).contains("summary is empty"));
+    let added = call(
+        "add_targets",
+        r#"{"targets":[{"url":"https://x.com/a/status/404","name":"D","text":"Truncated… see more","reply":"Hello"}]}"#,
+    );
+    assert!(tool_error(&added).contains("targets[0].text ends with \"see more\""));
+    let added = call(
+        "add_targets",
+        r#"{"targets":[{"url":"https://x.com/a/status/404","name":"D","text":"  ","reply":"Hello"}]}"#,
+    );
+    assert!(tool_error(&added).contains("targets[0] needs the text"));
+}
+
+#[test]
+fn serial_replies_page_routes_round_trip_and_mcp_pages_a_whole_day() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let full = "Å и 🌻\n\nLast line.";
+    let text = quoted(full);
+    let body = format!(
+        r#"{{"day":"2026-03-16","plat":"x","status":"todo","why":"Reason.","text":{text},"summary":"Gist.","draft":"AI","reply":null,"mine":["Mine","Older"]}}"#
+    );
+    let put = app.doc("PUT", "targets/page", &alice, &body).ok(200);
+    let synced = app.sync(&alice, number(&put.body, "rev") - 1);
+    assert_eq!(string(synced_target(&synced, "page"), "text"), full);
+    assert_eq!(string(synced_target(&synced, "page"), "summary"), "Gist.");
+    assert!(matches!(field(synced_target(&synced, "page"), "reply"), Val::Null));
+    let patch = app
+        .doc(
+            "PATCH",
+            "targets/page",
+            &alice,
+            r#"{"summary":"Changed.","mine":["Set aside"],"reply":"Actually posted","status":"done"}"#,
+        )
+        .ok(200);
+    let synced = app.sync(&alice, number(&patch.body, "rev") - 1);
+    let edited = synced_target(&synced, "page");
+    assert_eq!(string(edited, "text"), full);
+    assert_eq!(string(edited, "summary"), "Changed.");
+    assert_eq!(nested(edited, "mine"), r#"["Set aside"]"#);
+    assert_eq!(string(edited, "reply"), "Actually posted");
+    let patch = app.doc("PATCH", "targets/page", &alice, r#"{"mine":[]}"#).ok(200);
+    let empty = app.sync(&alice, number(&patch.body, "rev") - 1);
+    assert_eq!(nested(synced_target(&empty, "page"), "mine"), "[]");
+
+    // Include old records with no text, newer records with blank text and rows that the filter must skip.
+    let mut import = (0..124)
+        .map(|n| {
+            let extra = match n % 3 {
+                0 => "",
+                1 => r#", "text":"\u00a0\n\ufeff""#,
+                _ => r#", "text":null"#,
+            };
+            format!(r#"{{"path":"targets/batch-{n:03}","body":{{"day":"2026-03-16","plat":"x","status":"done","why":"Legacy summary"{extra}}}}}"#)
+        })
+        .collect::<Vec<_>>();
+    import.push(format!(r#"{{"path":"targets/imported","body":{body}}}"#));
+    import.push(r#"{"path":"targets/not-missing","body":{"day":"2026-03-16","plat":"x","status":"done","text":"Complete","summary":"Present"}}"#.into());
+    import.push(r#"{"path":"targets/earlier","body":{"day":"2026-03-15","plat":"x","status":"done"}}"#.into());
+    import.push(
+        r#"{"path":"targets/other-platform","body":{"day":"2026-03-16","plat":"linkedin","status":"done"}}"#.into(),
+    );
+    let imported = app.send("POST", "/api/import", &alice, &format!(r#"{{"docs":[{}]}}"#, import.join(","))).ok(200);
+    assert_eq!(number(&imported.body, "added"), 128);
+    let synced = app.sync(&alice, 0);
+    let saved = synced_target(&synced, "imported");
+    assert_eq!(string(saved, "text"), full);
+    assert_eq!(string(saved, "summary"), "Gist.");
+    assert_eq!(nested(saved, "mine").replace(' ', ""), r#"["Mine","Older"]"#);
+    assert_eq!(string(synced_target(&synced, "batch-000"), "why"), "Legacy summary");
+
+    let list = |needs: &str, day: &str, limit: u32, before: &str| {
+        app.call(
+            &token,
+            "list_targets",
+            &format!(r#"{{"needs":"{needs}","day":"{day}","status":"done","platform":"x","limit":{limit}{before}}}"#),
+        )
+        .ok(200)
+    };
+    let collect = |response: &Answer, ids: &mut Vec<String>| {
+        let data = tool_data(response);
+        j::array(nested(data, "targets").as_bytes(), |item| {
+            let Val::Raw(row) = item else { return false };
+            ids.push(string(row, "id"));
+            let text = string(row, "text");
+            assert!(!text.contains("Complete"));
+            assert_eq!(number(row, "text_length"), text.encode_utf16().count() as i64);
+            true
+        })
+        .unwrap();
+    };
+    let expected = (0..124).rev().map(|n| format!("batch-{n:03}")).collect::<Vec<_>>();
+    for needs in ["text", "summary"] {
+        let mut ids = Vec::new();
+        let all = list(needs, "2026-03-16", 200, "");
+        collect(&all, &mut ids);
+        assert_eq!(ids, expected);
+        assert!(matches!(field(tool_data(&all), "before"), Val::Null));
+        ids.clear();
+        let mut before = String::new();
+        for _ in 0..3 {
+            let page = list(needs, "2026-03-16", 50, &before);
+            collect(&page, &mut ids);
+            before = match field(tool_data(&page), "before") {
+                Val::Str(cursor) => format!(r#", "before":"{cursor}""#),
+                Val::Null => break,
+                _ => panic!("Invalid cursor"),
+            };
+        }
+        assert_eq!(ids, expected);
+    }
+}
+
+#[test]
+fn serial_mcp_accepts_full_post_batches_and_names_document_limit_errors() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let call = |name: &str, args: &str| app.call(&token, name, args).ok(200);
+    let row = |index: usize, text: &str| {
+        format!(
+            r#"{{"url":"https://x.com/a/status/{index}","name":"Author","reply":"Draft","summary":"An overview.","text":{text}}}"#
+        )
+    };
+    let batch = |rows: &[String], day: &str| format!(r#"{{"day":"{day}","targets":[{}]}}"#, rows.join(","));
+    let sizes = (0..50).map(|i| if i == 0 { 3_000 } else { 10_000 });
+    let rows = sizes
+        .enumerate()
+        .map(|(i, n)| row(i + 1000, &quoted(&format!("\n{}x", "🌻".repeat(n - 2)))))
+        .collect::<Vec<_>>();
+    let args = batch(&rows, "2026-03-16");
+    assert!(args.len() > 1_900_000);
+    let saved = call("add_targets", &args);
+    assert_eq!(nested(tool_data(&saved), "added").matches("2026-03-16-x-").count(), 50);
+    for (id, n) in [("2026-03-16-x-01", 3_000), ("2026-03-16-x-50", 10_000)] {
+        let got = call("get_target", &format!(r#"{{"id":"{id}"}}"#));
+        assert!(string(target(&got), "text") == format!("\n{}x", "🌻".repeat(n - 2)));
+    }
+    let page = call("list_targets", r#"{"day":"2026-03-16","limit":1}"#);
+    j::array(nested(tool_data(&page), "targets").as_bytes(), |item| {
+        let Val::Raw(row) = item else { return false };
+        assert_eq!(number(row, "text_length"), 2 * 9998 + 2);
+        assert_eq!(string(row, "text").encode_utf16().count(), 359);
+        true
+    })
+    .unwrap();
+
+    let oversized = quoted(&"a".repeat(256 << 10));
+    let error = call("add_targets", &batch(&[row(2000, r#""Whole post.""#), row(2001, &oversized)], "2026-03-17"));
+    let error = tool_error(&error);
+    assert!(error.contains("2026-03-17-x-02") && error.contains("256 KB"));
+    let empty = call("list_targets", r#"{"day":"2026-03-17"}"#);
+    assert_eq!(nested(tool_data(&empty), "targets"), "[]");
+    let update = call("update_target", &format!(r#"{{"id":"2026-03-16-x-50","text":{oversized}}}"#));
+    assert!(tool_error(&update).contains("2026-03-16-x-50 is too large"));
 }
 
 #[test]
