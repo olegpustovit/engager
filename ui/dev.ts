@@ -157,6 +157,7 @@ interface State {
   strictAuth: boolean;
   syncCalls: number;
   writeDelayMs: number;
+  offline: boolean;
   aiConfig: {
     delayMs: number;
     status: number;
@@ -200,6 +201,8 @@ function resetState(opts: {
   signedIn?: boolean;
   strictAuth?: boolean;
   writeDelayMs?: number;
+  offline?: boolean;
+  user?: { name: string; email: string };
   ai?: { provider: string; model: string; hint: string } | null;
   connections?: ConnEntry[];
 } = {}) {
@@ -214,7 +217,7 @@ function resetState(opts: {
     },
     gone: new Map(),
     files: new Map(),
-    user: { name: "Dev User", email: "dev@engager.local" },
+    user: opts.user ?? { name: "Dev User", email: "dev@engager.local" },
     ai: opts.ai !== undefined ? opts.ai : null,
     connections: opts.connections ?? [
       { id: "conn-claude", name: "Claude Code", created: "2026-12-20T10:00:00Z", lastUsed: "2026-12-24T09:15:00Z" },
@@ -224,6 +227,7 @@ function resetState(opts: {
     strictAuth: opts.strictAuth ?? args.has("--strict-auth"),
     syncCalls: 0,
     writeDelayMs: opts.writeDelayMs ?? 0,
+    offline: opts.offline ?? false,
     aiConfig: {
       delayMs: 80,
       status: 200,
@@ -307,7 +311,7 @@ function validateUrlField(u: unknown): boolean {
   return typeof u === "string" && /^https?:\/\//i.test(u);
 }
 
-function validateDocBody(kind: string, body: any): string | null {
+function validateDocBody(kind: string, body: any, patchOnly?: any): string | null {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return "Document body must be a JSON object.";
   }
@@ -318,7 +322,9 @@ function validateDocBody(kind: string, body: any): string | null {
     if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
     if (body.status && !["todo", "done", "skipped"].includes(body.status)) return "Invalid status.";
     if (body.day && !/^\d{4}-\d{2}-\d{2}$/.test(body.day)) return "Invalid day.";
-    if (!validateUrlField(body.url) || !validateUrlField(body.replyUrl)) return "Invalid URL.";
+    const checkUrl = !patchOnly || patchOnly.url !== undefined;
+    const checkReplyUrl = !patchOnly || patchOnly.replyUrl !== undefined;
+    if ((checkUrl && !validateUrlField(body.url)) || (checkReplyUrl && !validateUrlField(body.replyUrl))) return "Invalid URL.";
   } else if (kind === "drafts") {
     if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
     if (body.status && !["draft", "posted"].includes(body.status)) return "Invalid status.";
@@ -434,8 +440,14 @@ const server = Bun.serve({
       if (method === "POST" && path === "/__test/auth") {
         const body = await req.json();
         state.signedIn = !!body.signedIn;
+        if (body.user) state.user = body.user;
         if (!state.signedIn) dropAllSse();
-        return json({ ok: true, signedIn: state.signedIn });
+        return json({ ok: true, signedIn: state.signedIn, user: state.user });
+      }
+      if (method === "POST" && path === "/__test/offline") {
+        const body = await req.json();
+        state.offline = !!body.offline;
+        return json({ ok: true, offline: state.offline });
       }
       if (method === "POST" && path === "/__test/mutate") {
         const body = await req.json();
@@ -531,6 +543,9 @@ const server = Bun.serve({
 
     // Fault injection for tests
     if (enableTest && (path.startsWith("/api/") || path.startsWith("/_blob/"))) {
+      if (state.offline && path.startsWith("/api/docs/") && method !== "GET") {
+        return errResp(503, "unavailable", "Offline in test.");
+      }
       const f = nextFail(path, method);
       if (f) {
         return errResp(f.status, f.error, f.message || f.error);
@@ -652,7 +667,7 @@ const server = Bun.serve({
           return errResp(400, "invalid_body", "Patch must be a JSON object.");
         }
         const merged = jsonbNorm(deepMerge(existing.body, patch));
-        const bodyErr = validateDocBody(kind, merged);
+        const bodyErr = validateDocBody(kind, merged, patch);
         if (bodyErr) return errResp(400, "invalid_body", bodyErr);
         if (state.writeDelayMs > 0) await new Promise((r) => setTimeout(r, state.writeDelayMs));
         state.rev++;

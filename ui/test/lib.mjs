@@ -44,6 +44,24 @@ export function findSeedFile() {
 
 export const w = (p, ms) => p.waitForTimeout(ms);
 
+export function loadFixture() {
+  const iso = (d) =>
+    d.getFullYear() +
+    '-' +
+    String(d.getMonth() + 1).padStart(2, '0') +
+    '-' +
+    String(d.getDate()).padStart(2, '0');
+  const DAY = iso(new Date());
+  const OLD = iso(new Date(Date.now() - 2 * 864e5));
+  const raw = fs
+    .readFileSync(path.join(REPO_DIR, 'prototype/test/fixture.json'), 'utf8')
+    .replaceAll('$DAY', DAY)
+    .replaceAll('$OLD', OLD);
+  const ops = JSON.parse(raw);
+  const id = (n, pl = 'x') => 'targets/' + DAY + '-' + pl + '-' + String(n).padStart(2, '0');
+  return { DAY, OLD, ops, id };
+}
+
 async function freePort() {
   return await new Promise((res, rej) => {
     const s = net.createServer();
@@ -129,12 +147,13 @@ export async function createHarness(opts = {}) {
   async function open(o = {}) {
     const ctx = await browser.newContext({
       viewport: { width: o.w || 1440, height: o.h || 900 },
+      hasTouch: !!o.touch,
       reducedMotion: o.calm ? 'reduce' : 'no-preference',
       colorScheme: o.dark ? 'dark' : 'light',
       permissions: ['clipboard-read', 'clipboard-write'],
     });
     contexts.push(ctx);
-    await ctx.route(/x\.com|lnkd|linkedin/, (r) => r.fulfill({ body: 'ok' }));
+    await ctx.route(/\/\/([^/]*\.)?(x\.com|lnkd\.in|linkedin\.com)\//, (r) => r.fulfill({ body: 'ok' }));
     const p = await ctx.newPage();
     p.on('pageerror', (e) => {
       errors.push('PAGEERR: ' + e.message);
@@ -170,7 +189,8 @@ export async function createHarness(opts = {}) {
     errors,
     reset: (body) => post('/__test/reset', body),
     mutate: (body) => post('/__test/mutate', body),
-    auth: (signedIn) => post('/__test/auth', { signedIn }),
+    auth: (signedIn, user) => post('/__test/auth', user ? { signedIn, user } : { signedIn }),
+    offline: (offline) => post('/__test/offline', { offline }),
     ai: (cfg) => post('/__test/ai', cfg),
     fail: (cfg) => post('/__test/fail', cfg),
     dropSse: () => post('/__test/drop-sse'),

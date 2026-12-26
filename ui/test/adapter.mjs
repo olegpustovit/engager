@@ -49,7 +49,8 @@ try {
   });
   await w(p2, 400);
 
-  // Tab 1 marks first post replied -> Tab 2 updates count and queue row
+  // Tab 1 marks first post posted -> Tab 2 updates count and queue row
+  await w(p1, 400);
   const beforeCount = await p2.locator('#count .now').innerText();
   await p1.keyboard.press('d');
   await w(p2, 600);
@@ -133,14 +134,15 @@ try {
     { match: 'PATCH /api/docs/targets/', status: 503, error: 'unavailable', message: 'Offline' },
     { match: 'PATCH /api/docs/targets/', status: 429, error: 'resource_exhausted', message: 'Busy' },
   ]);
-  await pOff.keyboard.press('e');
+  await w(pOff, 400);
+  await pOff.keyboard.press('Enter');
   await pOff.keyboard.type(' OfflineEdit');
   await w(pOff, 1100);
-  assert.equal(await pOff.locator('#save').innerText(), 'Not saved yet. Trying again.');
-  assert(await pOff.locator('#save.on').isVisible());
+  assert.equal(await pOff.locator('#fault').innerText(), 'Not saved yet. Trying again.');
+  assert(await pOff.locator('#fault.on').isVisible());
   // Wait for first retry (3s -> hits 429 resource_exhausted -> retries again) and second retry (3s -> succeeds)
   await w(pOff, 6800);
-  assert(!(await pOff.locator('#save').evaluate((e) => e.classList.contains('on'))), '#save should clear after retry succeeds');
+  assert(!(await pOff.locator('#fault').evaluate((e) => e.classList.contains('on'))), '#fault should clear after retry succeeds');
   const firstTarget = Object.values((await h.state()).docs).find((d) => d.reply?.endsWith(' OfflineEdit'));
   assert(firstTarget, 'offline edit should be saved after retry');
 
@@ -210,8 +212,8 @@ try {
   // 8. Session end mid-edit preserves unsaved text (both in-place AND across /auth/login redirect!)
   await h.reset({ ops: draftSeed, ai: AI });
   const pSess = await h.open({ wait: '.talk', allowConsoleError: true });
-  await w(pSess, 300);
-  await pSess.keyboard.press('e');
+  await w(pSess, 400);
+  await pSess.keyboard.press('Enter');
   await pSess.keyboard.type(' UnsavedBefore401');
   // Expire session BEFORE debounce flush fires
   await h.auth(false);
@@ -375,7 +377,146 @@ try {
   await w(pConn, 400);
   assert(await pConn.locator('#auth').isVisible(), 'Sign out should show sign-in screen');
   assert.equal((await h.state()).signedIn, false);
+  await pConn.context().close();
+  await pConnDark.context().close();
   console.log('adapter 9 (Connections + Import + Sign out) ok');
+
+  // 10. Per-user pending storage isolation & sign-out clearing
+  const today = new Date().toISOString().slice(0, 10);
+  const userTarget = [
+    {
+      path: 'targets/u-1',
+      body: {
+        day: today,
+        n: 1,
+        plat: 'x',
+        name: 'Shared Fixture',
+        handle: 'shared',
+        role: 'Engineer',
+        fol: 500,
+        url: 'https://x.com/shared/status/1',
+        text: 'Original post text.',
+        summary: 'Short summary.',
+        why: 'Relevant',
+        draft: 'AI draft.',
+        mine: null,
+        status: 'todo',
+      },
+    },
+  ];
+  await h.reset({ useSeed: false, ops: userTarget, user: { name: 'Alice', email: 'alice@engager.local' } });
+  const pIso = await h.open({ wait: '.talk', allowConsoleError: true });
+  await w(pIso, 400);
+  // Alice makes an edit while offline and copies -> stored under alice's scope
+  await h.offline(true);
+  await pIso.keyboard.press('Enter');
+  await pIso.keyboard.type(' AliceOnly');
+  await w(pIso, 900);
+  const aliceKeys = await pIso.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('engager:alice@engager.local:')));
+  assert(aliceKeys.some((k) => k.includes(':w:targets/u-1')), 'Alice pending write should be scoped to Alice: ' + aliceKeys);
+  // End Alice's session (401) before closing/navigating, then sign in as Bob on the same browser context
+  await h.offline(false);
+  await h.auth(false);
+  const isoCtx = pIso.context();
+  await pIso.close();
+  await new Promise((r) => setTimeout(r, 120));
+  await h.reset({ useSeed: false, ops: userTarget, user: { name: 'Bob', email: 'bob@engager.local' } });
+  const pBob = await isoCtx.newPage();
+  await pBob.goto(h.baseUrl + '/');
+  await pBob.waitForSelector('.talk', { timeout: 10000 });
+  await w(pBob, 600);
+  assert.equal(await pBob.inputValue('#reply'), 'AI draft.', 'Bob must not see Alice pending edit');
+  assert.equal((await h.state()).docs['targets/u-1'].reply ?? null, null, 'Bob must not replay Alice pending edit to server');
+
+  // Bob makes an edit and copies, then clicks Sign out -> Bob's localStorage & sessionStorage keys are cleared
+  await pBob.keyboard.press('Enter');
+  await pBob.keyboard.type(' BobEdit');
+  await w(pBob, 900);
+  const [popIso] = await Promise.all([pBob.context().waitForEvent('page'), pBob.click('#copy')]);
+  await popIso.close();
+  await w(pBob, 250);
+  const bobBefore = await pBob.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('engager:bob@engager.local:')));
+  assert(bobBefore.length > 0, 'Bob should have scoped storage keys before sign out');
+  await pBob.click('[data-v=guide]');
+  await w(pBob, 400);
+  await pBob.click('[data-a=signout]');
+  await w(pBob, 400);
+  const bobAfter = await pBob.evaluate(() => ({
+    ls: Object.keys(localStorage).filter((k) => k.startsWith('engager:bob@engager.local:')),
+    ss: Object.keys(sessionStorage).filter((k) => k.startsWith('engager:bob@engager.local:')),
+  }));
+  assert.deepEqual(bobAfter, { ls: [], ss: [] }, 'Sign out must clear Bob storage keys');
+  await pBob.context().close();
+  console.log('adapter 10 (per-user storage isolation + sign-out clear) ok');
+
+  // 11. pagehide flushes pending edit with keepalive: true against the real API and survives reload
+  await h.reset({ useSeed: false, ops: userTarget });
+  const pKa = await h.open({ wait: '.talk' });
+  await w(pKa, 400);
+  await pKa.evaluate(() => {
+    window.__kaCalls = [];
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (url, opts) => {
+      if (String(url).includes('/api/docs/')) window.__kaCalls.push({ url: String(url), method: opts?.method, keepalive: !!opts?.keepalive });
+      return origFetch(url, opts);
+    };
+  });
+  await pKa.keyboard.press('Enter');
+  await pKa.keyboard.type(' KeepaliveText');
+  // Dispatch pagehide BEFORE the 700ms debounce fires
+  await pKa.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await w(pKa, 350);
+  const kaCalls = await pKa.evaluate(() => window.__kaCalls);
+  assert(kaCalls.some((c) => c.method === 'PATCH' && c.keepalive === true), 'pagehide must send PATCH with keepalive: true, saw: ' + JSON.stringify(kaCalls));
+  assert.equal((await h.state()).docs['targets/u-1'].reply, 'AI draft. KeepaliveText');
+  await pKa.context().close();
+  console.log('adapter 11 (pagehide keepalive flush) ok');
+
+  // 12. PATCH deep-merge, array replacement, jsonb key order with text/summary/mine (list, string, null),
+  //     and SSE live change while typing never moves caret or text.
+  await h.reset({ useSeed: false, ops: userTarget });
+  const pLive = await h.open({ wait: '.talk' });
+  await w(pLive, 400);
+  // Write a reply, switch to AI's and Use this -> sets mine: ['...'] (array), then edit again -> mine array replaces cleanly
+  await pLive.keyboard.press('Enter');
+  await pLive.keyboard.type(' V1');
+  await w(pLive, 900);
+  await pLive.click('#ver [data-v=ai]');
+  await w(pLive, 200);
+  await pLive.click('#use');
+  await w(pLive, 500);
+  assert.deepEqual((await h.state()).docs['targets/u-1'].mine, ['AI draft. V1']);
+  // Verify jsonb echo on syncNow causes zero DOM mutations
+  await pLive.evaluate(() => {
+    window.__echoMuts = 0;
+    window.__echoMo = new MutationObserver((ms) => { window.__echoMuts += ms.length; });
+    window.__echoMo.observe(document.querySelector('#stage'), { childList: true, subtree: true });
+  });
+  await pLive.evaluate(() => window.engager.syncNow());
+  await w(pLive, 300);
+  assert.equal(await pLive.evaluate(() => { window.__echoMo.disconnect(); return window.__echoMuts; }), 0, 'jsonb echo with mine array must cause zero DOM mutations');
+
+  // Focus #reply, place caret in the middle, type, and receive an SSE update on the same doc
+  await pLive.click('#reply');
+  await pLive.keyboard.press('Control+A');
+  await pLive.keyboard.type('MiddleCaretHere');
+  await pLive.evaluate(() => {
+    const r = document.querySelector('#reply');
+    r.setSelectionRange(6, 6);
+  });
+  await h.mutate({ path: 'targets/u-1', op: 'patch', body: { text: 'Updated post body from agent.', summary: 'Updated summary.' } });
+  await w(pLive, 400);
+  const caretCheck = await pLive.evaluate(() => {
+    const r = document.querySelector('#reply');
+    return { focused: document.activeElement === r, val: r.value, start: r.selectionStart, end: r.selectionEnd, post: document.querySelector('.post').textContent };
+  });
+  assert.equal(caretCheck.focused, true, 'SSE update must keep focus on #reply');
+  assert.equal(caretCheck.val, 'MiddleCaretHere', 'SSE update must not overwrite user text');
+  assert.equal(caretCheck.start, 6, 'SSE update must not move caret start');
+  assert.equal(caretCheck.end, 6, 'SSE update must not move caret end');
+  assert.equal(caretCheck.post, 'Updated post body from agent.');
+  await pLive.context().close();
+  console.log('adapter 12 (jsonb same() + mine array + SSE caret preservation) ok');
 
   console.log('adapter all ok');
 } finally {
