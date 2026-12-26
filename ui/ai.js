@@ -48,8 +48,11 @@ const AI=(()=>{
    notes:(Array.isArray(r.notes)?r.notes:[]).filter(n=>n&&typeof n.was==='string').map(n=>[String(n.was).slice(0,2000),String(n.now??'').slice(0,2000),String(n.kind||''),String(n.why||'').slice(0,90)]),
   };
  }
+ /* a readable name by rule; anything the rule does not know, or two models that would read the same, keep the raw name */
+ const nice=id=>{const s=id.split('/').pop();let m=s.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);if(m)return'Claude '+m[1][0].toUpperCase()+m[1].slice(1)+' '+m[2]+(m[3]?'.'+m[3]:'');m=s.match(/^claude-(\d+)(?:-(\d{1,2}))?-([a-z]+)(?:-\d{8})?$/);if(m)return'Claude '+m[3][0].toUpperCase()+m[3].slice(1)+' '+m[1]+(m[2]?'.'+m[2]:'');m=s.match(/^gpt-(\d+(?:\.\d+)?o?)(?:-(mini|nano|pro))?$/);return m?'GPT-'+m[1]+(m[2]?' '+m[2]:''):id};
+ const label=(id,all)=>all.filter(x=>nice(x)===nice(id)).length>1?id:nice(id);
  return{
-  PROV,detect,add,drop,model,setModels,reset,proof,
+  PROV,label,detect,add,drop,model,setModels,reset,proof,
   get on(){return window.engager?.me?.()?.ai||null},
   get models(){const a=AI.on;return a?[...new Set([a.model,...modelsList].filter(Boolean))]:[]},
  };
