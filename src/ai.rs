@@ -81,10 +81,14 @@ fn completion_body(provider: Provider, model: &str, prompt: &str) -> Vec<u8> {
     let mut input = b"{\"model\":".to_vec();
     j::str(&mut input, model.as_bytes());
     input.extend_from_slice(provider.completion().1);
-    if matches!(provider, Provider::Groq)
-        && matches!(model, GROQ_20B | GROQ_120B | "qwen/qwen3.8-27b" | "meta-models/muse-spark-open")
-    {
-        input.extend_from_slice(br#", "reasoning_effort":"low","include_reasoning":false"#);
+    if matches!(provider, Provider::Groq) {
+        match model {
+            GROQ_20B | GROQ_120B => input.extend_from_slice(br#", "reasoning_effort":"low","include_reasoning":false"#),
+            "qwen/qwen3.8-27b" | "meta-models/muse-spark-open" => {
+                input.extend_from_slice(br#", "reasoning_effort":"low","reasoning_format":"hidden""#);
+            }
+            _ => {}
+        }
     }
     input.extend_from_slice(b",\"messages\":[{\"role\":\"user\",\"content\":");
     j::str(&mut input, prompt.as_bytes());
@@ -535,10 +539,17 @@ fn groq_completion_body_uses_supported_reasoning_fields() {
         assert!(field(&body, "reasoning_format").is_none());
         assert_eq!(raw(&body, "messages"), Some(br#"[{"role":"user","content":"One line\nTwo lines"}]"#.as_slice()));
     }
+    for model in ["qwen/qwen3.8-27b", "meta-models/muse-spark-open"] {
+        let body = completion_body(Provider::Groq, model, "Hello");
+        assert_eq!(string(&body, "reasoning_effort").as_deref(), Some("low"), "{model}");
+        assert_eq!(string(&body, "reasoning_format").as_deref(), Some("hidden"), "{model}");
+        assert!(field(&body, "include_reasoning").is_none(), "{model}");
+    }
     for (provider, model) in [(Provider::Groq, "llama-3.1-8b-instant"), (Provider::OpenRouter, GROQ_20B)] {
         let body = completion_body(provider, model, "Hello");
         assert!(field(&body, "reasoning_effort").is_none());
         assert!(field(&body, "include_reasoning").is_none());
+        assert!(field(&body, "reasoning_format").is_none());
     }
 }
 
