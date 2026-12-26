@@ -2101,6 +2101,29 @@ fn serial_draft_changes_preserve_ai_undo_and_limit_set_aside_wording() {
 }
 
 #[test]
+fn serial_a_dropped_draft_keeps_its_files_until_the_agent_has_learned() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    app.doc("PUT", "drafts/gone", &owner, r#"{"plat":"x","status":"draft","text":"An invented post"}"#).ok(200);
+    let data = "0000ftypisom123456789";
+    let (path, _) = media_link(&app, &token, "gone", "clip.mov", data.len());
+    let (late, _) = media_link(&app, &token, "gone", "late.mov", data.len());
+    let blob = format!("/_blob/{}", string(&app.send("PUT", &path, "", data).ok(200).body, "id"));
+    app.doc("PATCH", "drafts/gone", &owner, r#"{"dropped":"2026-12-26T00:03:00.000Z","fb":{"post":["Weak idea"]}}"#)
+        .ok(200);
+    assert!(app.send("PUT", &late, "", data).code >= 400, "a deleted post takes no more files");
+    let refused =
+        app.call(&token, "add_media", r#"{"draft":"gone","files":[{"id":"f","name":"f.png","size":8}]}"#).ok(200);
+    assert!(!tool_error(&refused).is_empty());
+    app.send("DELETE", &blob.replace("/_blob/", "/api/files/"), &owner, "").ok(200);
+    app.send("GET", &blob, &owner, "").ok(200);
+    app.call(&token, "save_lessons", r#"{"learned":["gone"]}"#).ok(200);
+    app.send("GET", &blob, &owner, "").ok(404);
+}
+
+#[test]
 fn serial_dropped_drafts_are_visible_only_in_feedback_tools() {
     let db = Scratch::new();
     let app = App::start(&db);

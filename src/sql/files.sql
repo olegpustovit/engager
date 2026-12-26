@@ -20,7 +20,7 @@ INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id;
 INSERT INTO file_cleanup (id, after) VALUES ($1, now() + interval '1 minute') ON CONFLICT DO NOTHING;
 
 -- name: draft(owner, draft)
-SELECT (body->>'status' IS NOT DISTINCT FROM 'draft') AS "open!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2;
+SELECT (body->>'status' IS NOT DISTINCT FROM 'draft' AND body->>'dropped' IS NULL) AS "open!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2;
 
 -- name: attach(owner, draft, media, rev)
 UPDATE docs SET body = body || jsonb_build_object(
@@ -30,7 +30,7 @@ UPDATE docs SET body = body || jsonb_build_object(
                         THEN greatest(clock_timestamp(), (body->>'updated')::timestamptz + interval '1 millisecond')
                         ELSE clock_timestamp() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
 ), rev = $4
-WHERE owner = $1 AND kind = 'drafts' AND id = $2 AND body->>'status' = 'draft'
+WHERE owner = $1 AND kind = 'drafts' AND id = $2 AND body->>'status' = 'draft' AND body->>'dropped' IS NULL
 RETURNING (body->>'updated') AS "updated!";
 
 -- name: receipt(prefix)

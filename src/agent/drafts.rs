@@ -438,6 +438,19 @@ pub async fn delete(store: &mut Store<'_>, args: &V) -> Result<V> {
     Ok(V::object([("deleted", id.into()), ("text", d.get("text").clone())]))
 }
 
+/// Once the agent has learned from a dropped draft, nothing can bring it back, so its files go.
+pub async fn release_media(store: &mut Store<'_>, id: &str) -> Result<()> {
+    let Some(d) = store.get("drafts", id).await? else { return Ok(()) };
+    if require_live(&d.body).is_ok() || d.body.a("media").is_empty() {
+        return Ok(());
+    }
+    store.patch("drafts", id, &V::object([("media", V::Array(vec![]))])).await?;
+    for item in d.body.a("media") {
+        remove_unused(store, item.s("id")).await?;
+    }
+    Ok(())
+}
+
 async fn remove_unused(store: &mut Store<'_>, id: &str) -> Result<()> {
     if files::remove_unused(store.db, store.owner, id).await? {
         store.cleanup.push(id.to_owned());

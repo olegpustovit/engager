@@ -219,11 +219,15 @@ pub async fn lessons(store: &mut Store<'_>, args: &V) -> Result<V> {
     }
     for id in learned.iter().filter_map(V::string) {
         let patch = V::object([("learned", true.into())]);
-        if !store.patch("targets", id, &patch).await? && !store.patch("drafts", id, &patch).await? {
+        if store.patch("targets", id, &patch).await? {
+            continue;
+        }
+        if !store.patch("drafts", id, &patch).await? {
             return Err(fix(format!(
                 "There is no target or draft {id}. Call list_targets or list_edits for current ids."
             )));
         }
+        super::drafts::release_media(store, id).await?;
     }
     Ok(V::object([("added", ids.into()), ("changed", change.len().into()), ("learned", learned.len().into())]))
 }

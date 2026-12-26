@@ -195,6 +195,23 @@ try {
   assert(!(await p.locator('#slot.on .chips').count()), 'and nobody asks why');
   step('throwing away');
 
+  // files of a deleted post: kept while it can come back, let go when it cannot
+  const file = { id: 'f1', type: 'application/pdf', name: 'Plan.pdf' };
+  await start({ ops: [...ops, { path: 'drafts/m1', body: { ...body('n4'), text: 'One.', ai: { ...body('n4').ai, text: 'One.' }, media: [file] } }, { path: 'drafts/m2', body: { ...body('n4'), text: 'Two.', ai: { ...body('n4').ai, text: 'Two.' }, media: [{ ...file, id: 'f2' }] } }] });
+  await p.evaluate(() => { const t = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => t(f, ms > 8000 ? 900 : ms, ...a) });
+  await pick('m1');
+  await p.click('[data-a=ddel]');
+  await p.click('#slot [data-v="Weak idea"]');
+  await until(async () => (await doc('m1')).fb?.post?.length, 'the reason');
+  assert.equal((await doc('m1')).media.length, 1);
+  await pick('m2');
+  await p.click('[data-a=ddel]');
+  await p.mouse.move(5, 5);
+  assert.equal((await until(async () => (await doc('m2')).dropped && doc('m2'), 'deleted')).media.length, 1, 'the file is there for Undo');
+  await until(async () => !(await doc('m2')).media.length, 'without a reason nothing brings it back, so its file goes');
+  assert.equal((await doc('m1')).media.length, 1, 'with a reason the Guide can bring it back with its file');
+  step('files of a deleted post');
+
   // an agent changes its own words, and the person refuses
   const first = body('n3'), next = 'Ask your support team which button gets the most questions. Then hide it for a week.';
   await start();

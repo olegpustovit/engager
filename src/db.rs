@@ -1535,7 +1535,7 @@ INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id"
 
     /// Calls `row` for each row and returns how many there were.
     pub async fn draft(db: &mut Pg, owner: i64, draft: &str, mut row: impl FnMut(Draft)) -> Result<u32, Error> {
-        static SQL: &str = r#"SELECT (body->>'status' IS NOT DISTINCT FROM 'draft') AS "open!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2"#;
+        static SQL: &str = r#"SELECT (body->>'status' IS NOT DISTINCT FROM 'draft' AND body->>'dropped' IS NULL) AS "open!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2"#;
         let params = [Param::Int8(owner), Param::Text(draft)];
         let mut failed = Ok(());
         let rows = db
@@ -1581,7 +1581,7 @@ INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id"
                         THEN greatest(clock_timestamp(), (body->>'updated')::timestamptz + interval '1 millisecond')
                         ELSE clock_timestamp() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
 ), rev = $4
-WHERE owner = $1 AND kind = 'drafts' AND id = $2 AND body->>'status' = 'draft'
+WHERE owner = $1 AND kind = 'drafts' AND id = $2 AND body->>'status' = 'draft' AND body->>'dropped' IS NULL
 RETURNING (body->>'updated') AS "updated!""#;
         let params = [Param::Int8(owner), Param::Text(draft), Param::Jsonb(media), Param::Int8(rev)];
         let mut failed = Ok(());
