@@ -127,7 +127,7 @@ try {
   assert.deepEqual(f.fb, { post: ['Weak first line'], note: 'I never open with the world.' });
   assert.equal(f.learned, false);
   assert.equal(f.note, body('n2').note, 'the note of the agent is another field');
-  await until(async () => (await text('#dfbq')).includes('for your agent’s next posts'), 'the receipt');
+  await until(async () => (await text('#dfbq')).includes('for the next posts'), 'the receipt');
   await p.keyboard.press('Enter');
   assert(!(await seen('#note')) && (await text('#dfbq')).includes('Saved with your words'), 'Enter is done, and the line says so');
   await p.focus('#dfb .chips button');
@@ -315,6 +315,17 @@ try {
     await w(p, 200);
     const q = await p.evaluate(() => { const e = innerWidth <= 860 ? document.querySelector('#toast') : document.querySelector('#slot'), r = e.getBoundingClientRect(); return [r.bottom <= innerHeight, r.left >= 0, r.right <= innerWidth, e.querySelectorAll('.chips button').length] });
     assert.deepEqual(q, [true, true, true, 6], W + 'x' + H + ' the question fits');
+    // the longest reason with words of one's own
+    await start({ w: W, h: H, touch: W < 500 });
+    await pick('n2');
+    await p.click('#dwhy');
+    await p.click('#dfb [data-v="Weak first line"]');
+    await p.click('#dfb [data-a=dsay]');
+    await p.keyboard.type('Not mine.');
+    await until(async () => (await text('#dfbq')).includes('Saved with your words'), 'the receipt');
+    await clean('a reason given');
+    const t = await p.evaluate(() => { const c = document.querySelector('.write .sheet').getBoundingClientRect(), e = document.querySelector('#dwhy'); return [document.querySelector('#dfbq').offsetHeight, Math.round(c.right - e.getBoundingClientRect().right), e.scrollWidth - e.clientWidth] });
+    assert(t[0] <= 24 && t[1] >= 8 && t[2] <= 0, W + 'x' + H + ' the reason and its receipt fit: ' + t);
   }
   step('six sizes');
   assert.deepEqual(h.errors, []);

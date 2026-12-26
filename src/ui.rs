@@ -9,27 +9,27 @@ type Sent = (&'static str, &'static [u8]);
 /// Path, content type, what a client that takes brotli gets, and what any other gets.
 static FILES: &[(&str, &str, Sent, Sent)] = &[
     (
-        "/assets/app.9b34cdcd1e.css",
-        "text/css",
-        (
-            "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.9b34cdcd1e.css.br"),
-        ),
-        (
-            "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.9b34cdcd1e.css.gz"),
-        ),
-    ),
-    (
-        "/assets/app.ed34d4a931.js",
+        "/assets/app.b601c4e95b.js",
         "text/javascript",
         (
             "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.ed34d4a931.js.br"),
+            include_bytes!("../web/assets/app.b601c4e95b.js.br"),
         ),
         (
             "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.ed34d4a931.js.gz"),
+            include_bytes!("../web/assets/app.b601c4e95b.js.gz"),
+        ),
+    ),
+    (
+        "/assets/app.d0e6d159b6.css",
+        "text/css",
+        (
+            "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.d0e6d159b6.css.br"),
+        ),
+        (
+            "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
+            include_bytes!("../web/assets/app.d0e6d159b6.css.gz"),
         ),
     ),
     (
