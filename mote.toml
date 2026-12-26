@@ -9,6 +9,7 @@ target = "aarch64"
 read_path = "/healthz"
 idle_memory_kb = 192
 allocs_per_read = 1
-# The server with edit history measures 2974 KB. The prototype asset delta is about 25 KB compressed.
-binary_kb = 3008
+# Proofread adds about 44 KB: provider errors, a history that tells its fixes from the user's edits, and migration 0007.
+# The new layout, key step and marks add about 30 KB of compressed page.
+binary_kb = 3088
 rebuild_ms = 1000
