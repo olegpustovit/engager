@@ -85,7 +85,7 @@ function deepMerge(a, b) {
   const out = a && typeof a === 'object' && !Array.isArray(a) ? { ...a } : {};
   for (const k in b) {
     const v = b[k];
-    out[k] = v && typeof v === 'object' && !Array.isArray(v)
+    out[k] = k !== 'proof' && v && typeof v === 'object' && !Array.isArray(v)
       ? deepMerge(out[k] || {}, v)
       : v;
   }
@@ -206,20 +206,27 @@ function mapHttpError(status, body, isAi) {
     return makeErr('sign_in', msg || 'Sign in to continue.', 401);
   }
   if (isAi) {
-    if (status === 409 && errCode === 'no_key') {
+    if (status === 409 || errCode === 'no_key') {
       if (me) me.ai = null;
-      return makeErr('not_granted', msg || 'Add an AI key in Guide to use this.', 409);
+      return makeErr('no_key', 'Add an AI key in Guide to use this.', 409);
+    }
+    if (status === 422 || errCode === 'bad_key') {
+      return makeErr('bad_key', 'Key rejected.', 422);
+    }
+    if (status === 402 || errCode === 'no_credit') {
+      return makeErr('no_credit', 'No credit left.', 402);
     }
     if (status === 429 || errCode === 'rate_limited') {
-      return makeErr('rate_limited', msg || 'Too many requests. Try again in a minute.', 429);
+      return makeErr('rate_limited', 'Too many requests. Try again in a minute.', 429);
     }
-    if (status === 403) {
-      return makeErr('not_granted', msg || 'Not allowed.', 403);
+    if (status === 503 || status === 504 || status === 408 || errCode === 'unreachable') {
+      return makeErr('unreachable', 'Could not reach the AI provider.', status);
     }
-    if (status === 502 || status === 503 || status === 504 || status === 500 || status === 408) {
-      return makeErr('unavailable', msg || 'Could not reach the AI provider.', status);
-    }
+    return makeErr('provider', 'No useful answer came back.', status);
   } else {
+    if (status === 409 && errCode === 'proof_conflict') {
+      return makeErr('proof_conflict', 'Text changed elsewhere.', 409);
+    }
     if (status === 403) {
       return makeErr('not_granted', msg || 'Not allowed.', 403);
     }
@@ -241,7 +248,7 @@ async function apiFetch(url, opts = {}, { isAi = false, raw = false } = {}) {
     if (e?.name === 'AbortError' || opts.signal?.aborted) {
       throw makeErr('cancelled', 'Cancelled');
     }
-    throw makeErr('unavailable', 'Cannot reach Engager.');
+    throw makeErr(isAi ? 'unreachable' : 'unavailable', 'Cannot reach Engager.');
   }
   if (!res.ok) {
     const body = await parseErrorBody(res);
@@ -528,10 +535,15 @@ async function doWrite(path, method, body, writeOpts = {}) {
     }
     const res = await apiFetch('/api/docs/' + encodeURIComponent(kind) + '/' + encodeURIComponent(id), opts);
     const wRev = Number(res?.rev) || 0;
+    let stored = body;
+    if (stored && typeof stored === 'object' && Object.prototype.hasOwnProperty.call(stored, 'proof_base')) {
+      const { proof_base, ...rest } = stored;
+      stored = rest;
+    }
     if (method === 'PUT') {
-      store[kind].set(id, clone(body));
+      store[kind].set(id, clone(stored));
     } else if (method === 'PATCH') {
-      store[kind].set(id, deepMerge(store[kind].get(id) || {}, clone(body)));
+      store[kind].set(id, deepMerge(store[kind].get(id) || {}, clone(stored)));
     } else if (method === 'DELETE') {
       store[kind].delete(id);
     }
@@ -626,17 +638,35 @@ const assetsApi = {
 
 function parseJsonAnswer(text) {
   const s = String(text || '').trim();
-  if (!s) throw makeErr('invalid_response', 'No answer came back. Your text is unchanged.');
+  if (!s) throw makeErr('provider', 'No answer came back. Your text is unchanged.');
   try { return JSON.parse(s); } catch {}
-  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced) {
-    try { return JSON.parse(fenced[1].trim()); } catch {}
+  for (const m of s.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    try { return JSON.parse(m[1].trim()); } catch {}
   }
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
   if (a >= 0 && b > a) {
     try { return JSON.parse(s.slice(a, b + 1)); } catch {}
   }
-  throw makeErr('invalid_response', 'Could not read the answer. Your text is unchanged.');
+  // Balanced brace scan fallback when prose before/after JSON contains stray braces
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '{') continue;
+    let depth = 0, inStr = false, esc = false;
+    for (let j = i; j < s.length; j++) {
+      const c = s[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+      } else {
+        if (c === '"') inStr = true;
+        else if (c === '{') depth++;
+        else if (c === '}' && --depth === 0) {
+          try { return JSON.parse(s.slice(i, j + 1)); } catch { break; }
+        }
+      }
+    }
+  }
+  throw makeErr('provider', 'Could not read the answer. Your text is unchanged.');
 }
 
 const sampleApi = {
@@ -721,12 +751,13 @@ window.engager = {
   async removeConnection(id) {
     await apiFetch('/api/connections/' + encodeURIComponent(id), { method: 'DELETE' });
   },
-  async saveAiKey({ provider, key }) {
+  async saveAiKey({ provider, key }, signal) {
     const res = await apiFetch('/api/ai/key', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ provider, key }),
-    });
+      signal,
+    }, { isAi: true });
     const model = res?.model || '';
     const models = Array.isArray(res?.models) ? res.models : (model ? [model] : []);
     if (me) me.ai = { provider: res?.provider || provider, model, hint: res?.hint || key.slice(-4) };
@@ -738,10 +769,11 @@ window.engager = {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model }),
-    });
+    }, { isAi: true });
     if (me?.ai) me.ai.model = res?.model || model;
+    const models = Array.isArray(res?.models) ? res.models : [];
     broadcast({ type: 'ai_changed' });
-    return me?.ai;
+    return { ai: me?.ai, models };
   },
   async removeAiKey() {
     await apiFetch('/api/ai/key', { method: 'DELETE' });
@@ -749,7 +781,11 @@ window.engager = {
     broadcast({ type: 'ai_changed' });
   },
   async aiModels() {
-    return await apiFetch('/api/ai/models');
+    const r = await apiFetch('/api/ai/models', {}, { isAi: true });
+    return Array.isArray(r) ? r : (Array.isArray(r?.models) ? r.models : []);
+  },
+  aiJson(prompt, opts) {
+    return sampleApi.json(prompt, opts);
   },
   async importDocs(docs) {
     const res = await apiFetch('/api/import', {
@@ -775,5 +811,6 @@ window.engager = {
   },
   checkAuth: recoverAuth,
   syncNow: () => requestSync(0, true),
+  syncFull: () => runSync(0),
 };
 })();
