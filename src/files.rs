@@ -122,10 +122,32 @@ async fn receive(c: &mut Ctx) -> Result<(Save, i64), Reply> {
     Ok((file, bytes as i64))
 }
 
-pub async fn draft_status(db: &mut pg::Pg, owner: i64, draft: &str) -> Result<Option<bool>, pg::Error> {
-    let mut posted = None;
-    sql::draft(db, owner, draft, |row| posted = Some(row.posted)).await?;
-    Ok(posted)
+#[derive(Clone, Copy)]
+pub enum DraftRefusal {
+    Gone,
+    Closed,
+}
+
+impl DraftRefusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Gone => "That draft was deleted. Call list_drafts for current ids.",
+            Self::Closed => "That draft is no longer open. Create a new one.",
+        }
+    }
+}
+
+pub async fn draft_refusal(db: &mut pg::Pg, owner: i64, draft: &str) -> Result<Option<DraftRefusal>, pg::Error> {
+    if draft.is_empty() {
+        return Ok(None);
+    }
+    let mut open = None;
+    sql::draft(db, owner, draft, |row| open = Some(row.open)).await?;
+    Ok(match open {
+        Some(true) => None,
+        Some(false) => Some(DraftRefusal::Closed),
+        None => Some(DraftRefusal::Gone),
+    })
 }
 
 pub struct Receipt {
@@ -150,8 +172,7 @@ pub async fn receipt(db: &mut pg::Pg, link: &Link) -> Result<Option<Receipt>, pg
 pub enum Saved {
     Done(String, Receipt),
     Quota,
-    DraftGone,
-    Posted,
+    Draft(DraftRefusal),
     Expired,
 }
 
@@ -198,12 +219,10 @@ pub async fn save(
                 return Ok((Saved::Done(id.clone(), saved), false));
             }
         }
-        if let Some(link) = draft {
-            match draft_status(&mut tx, owner, &link.draft).await? {
-                None => return Ok((Saved::DraftGone, false)),
-                Some(true) => return Ok((Saved::Posted, false)),
-                Some(false) => {}
-            }
+        if let Some(link) = draft
+            && let Some(reason) = draft_refusal(&mut tx, owner, &link.draft).await?
+        {
+            return Ok((Saved::Draft(reason), false));
         }
         if sql::claim(&mut tx, &id, |_| {}).await? == 0 {
             return Err(web::missing_row());
@@ -253,8 +272,14 @@ pub fn answer(c: &mut Ctx, id: &str, ctype: &str, saved: Receipt, link: Option<&
     web::json(200)
 }
 
+pub fn upload_error(c: &mut Ctx, status: u16, code: &str, message: &'static str) -> Reply {
+    // HEAD responses have no body, including refusals discovered during finalization.
+    c.header("upload-message", message);
+    web::error(c, status, code, message)
+}
+
 pub fn bad_link(c: &mut Ctx) -> Reply {
-    web::error(c, 403, "upload_link", "This upload link is invalid or expired. Call add_media again.")
+    upload_error(c, 403, "upload_link", "This upload link is invalid or expired. Call add_media again.")
 }
 
 fn media_item(id: &str, name: &str, ctype: &str, by: &str) -> V {
@@ -293,10 +318,8 @@ pub async fn inline_media(
     }
     let mut tx = db.transaction().await?;
     let rev = docs::bump(&mut tx, owner).await?;
-    match draft_status(&mut tx, owner, draft).await? {
-        None => return Ok(Some(Saved::DraftGone)),
-        Some(true) => return Ok(Some(Saved::Posted)),
-        Some(false) => {}
+    if let Some(reason) = draft_refusal(&mut tx, owner, draft).await? {
+        return Ok(Some(Saved::Draft(reason)));
     }
     if !has_quota(&mut tx, owner, "", staged.iter().map(|(link, _)| link.size).sum()).await? {
         return Ok(Some(Saved::Quota));
@@ -333,11 +356,14 @@ pub async fn has_quota(db: &mut pg::Pg, owner: i64, exclude: &str, size: i64) ->
 
 pub fn save_error(c: &mut Ctx, result: Result<Saved, pg::Error>) -> Reply {
     match result {
-        Ok(Saved::Quota) => web::error(c, 413, "file_quota", "Your files can use at most 10 GB."),
-        Ok(Saved::DraftGone) => {
-            web::error(c, 409, "draft_gone", "That draft was deleted. Call list_drafts for current ids.")
+        Ok(Saved::Quota) => upload_error(c, 413, "file_quota", "Your files can use at most 10 GB."),
+        Ok(Saved::Draft(reason)) => {
+            let code = match reason {
+                DraftRefusal::Gone => "draft_gone",
+                DraftRefusal::Closed => "draft_closed",
+            };
+            upload_error(c, 409, code, reason.message())
         }
-        Ok(Saved::Posted) => web::error(c, 409, "draft_posted", "That draft is already posted. Create a new one."),
         Ok(Saved::Expired) => bad_link(c),
         Ok(Saved::Done(_, _)) => unreachable!(),
         Err(pg::Error::Io(e)) => disk_error(c, &e),
@@ -367,7 +393,7 @@ pub fn disk_error(c: &mut Ctx, e: &io::Error) -> Reply {
         413 => web::error(c, 413, "file_size", "A file can be at most 95 MB."),
         400 => web::error(c, 400, "file", "The upload was incomplete."),
         408 => web::error(c, 408, "file_timeout", "The upload timed out. Try again."),
-        507 => web::error(c, 507, "storage", "There is no space for this file."),
+        507 => upload_error(c, 507, "storage", "There is no space for this file."),
         status => web::error(c, status, "file", "Engager could not save the file. Try again."),
     }
 }

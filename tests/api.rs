@@ -1793,7 +1793,7 @@ fn serial_media_limits_type_checks_inline_and_draft_conflicts() {
     app.doc("DELETE", "drafts/deleted", &owner, "").ok(200);
     app.doc("PATCH", "drafts/posted", &owner, r#"{"status":"posted"}"#).ok(200);
     assert!(app.send("PUT", &deleted, "", bytes).ok(409).body.contains("deleted"));
-    assert!(app.send("POST", &posted, "", bytes).ok(409).body.contains("posted"));
+    assert!(app.send("POST", &posted, "", bytes).ok(409).body.contains("no longer open"));
     assert_eq!(std::fs::read_dir(db.data.join("files")).unwrap().count(), 0);
     assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 0);
     let bad = app
@@ -1957,5 +1957,30 @@ fn serial_cleanup_reclaims_an_expired_partial_upload() {
         assert!(start.elapsed() < Duration::from_millis(500));
         std::thread::sleep(Duration::from_millis(2));
     }
+    assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 0);
+}
+
+#[test]
+fn serial_media_checks_the_prefix_and_rechecks_closed_drafts() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    let draft = r#"{"plat":"x","status":"draft","text":"Test draft"}"#;
+    app.doc("PUT", "drafts/first", &owner, draft).ok(200);
+    let (path, _) = media_link(&app, &token, "first", "clip.mp4", 1024);
+    media_patch(&app, &path, 0, &"x".repeat(511)).ok(204);
+    let mismatch = media_patch(&app, &path, 511, "x").ok(415);
+    assert!(mismatch.body.contains("contents do not match"));
+    assert_eq!(media_offset(&app, &path), 0);
+    assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 0);
+
+    let (path, _) = media_link(&app, &token, "first", "clip.mp4", 1024);
+    media_patch(&app, &path, 0, "0000ftypisom").ok(204);
+    // Exercise the status the other branch will allow without changing this branch's migrations.
+    db.sql("ALTER TABLE docs DROP CONSTRAINT docs_draft_status; UPDATE docs SET body = jsonb_set(body, '{status}', '\"dropped\"') WHERE kind = 'drafts' AND id = 'first'");
+    let closed = media_patch(&app, &path, 12, "x").ok(409);
+    assert_eq!(string(&closed.body, "error"), "draft_closed");
+    assert!(closed.body.contains("no longer open"));
     assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 0);
 }

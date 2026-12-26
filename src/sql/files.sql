@@ -20,7 +20,7 @@ INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id;
 INSERT INTO file_cleanup (id, after) VALUES ($1, now() + interval '1 minute') ON CONFLICT DO NOTHING;
 
 -- name: draft(owner, draft)
-SELECT (body->>'status' = 'posted') AS "posted!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2;
+SELECT (body->>'status' IS NOT DISTINCT FROM 'draft') AS "open!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2;
 
 -- name: attach(owner, draft, media, rev)
 UPDATE docs SET body = body || jsonb_build_object(

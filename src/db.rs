@@ -1399,25 +1399,25 @@ INSERT INTO file_cleanup (id, after) SELECT id, now() FROM removed RETURNING id"
     }
 
     pub struct Draft {
-        pub posted: bool,
+        pub open: bool,
     }
 
     impl Draft {
         fn read(mut r: Row<'_>) -> io::Result<Self> {
-            Ok(Self { posted: super::need(r.bool()?, "posted")? })
+            Ok(Self { open: super::need(r.bool()?, "open")? })
         }
 
         /// Appends this row as a JSON object.
         pub fn write_json(&self, out: &mut Vec<u8>) {
-            out.extend_from_slice(b"{\"posted\":");
-            out.extend_from_slice(if self.posted { b"true" } else { b"false" });
+            out.extend_from_slice(b"{\"open\":");
+            out.extend_from_slice(if self.open { b"true" } else { b"false" });
             out.push(b'}');
         }
     }
 
     /// Calls `row` for each row and returns how many there were.
     pub async fn draft(db: &mut Pg, owner: i64, draft: &str, mut row: impl FnMut(Draft)) -> Result<u32, Error> {
-        static SQL: &str = r#"SELECT (body->>'status' = 'posted') AS "posted!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2"#;
+        static SQL: &str = r#"SELECT (body->>'status' IS NOT DISTINCT FROM 'draft') AS "open!" FROM docs WHERE owner = $1 AND kind = 'drafts' AND id = $2"#;
         let params = [Param::Int8(owner), Param::Text(draft)];
         let mut failed = Ok(());
         let rows = db

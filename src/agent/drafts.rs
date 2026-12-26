@@ -380,11 +380,15 @@ pub async fn add_media(owner: i64, by: &str, args: &V) -> Result<V> {
     const INLINE_LIMIT: usize = 1 << 20;
     let draft = args.s("draft");
     let mut db = pg::get().await?;
-    let posted = if docs::valid_id(draft) { files::draft_status(&mut db, owner, draft).await? } else { None };
-    match posted {
-        None => return Err(fix("There is no draft with that id. Call list_drafts for current ids.")),
-        Some(true) => return Err(fix("That draft is already posted. Create a new one.")),
-        Some(false) => {}
+    if !docs::valid_id(draft) {
+        return Err(fix("There is no draft with that id. Call list_drafts for current ids."));
+    }
+    if let Some(reason) = files::draft_refusal(&mut db, owner, draft).await? {
+        let message = match reason {
+            files::DraftRefusal::Gone => "There is no draft with that id. Call list_drafts for current ids.",
+            files::DraftRefusal::Closed => reason.message(),
+        };
+        return Err(fix(message));
     }
     let mut seen = HashSet::new();
     let (mut uploads, mut inline, mut attached) = (Vec::new(), Vec::new(), Vec::new());
@@ -442,8 +446,7 @@ pub async fn add_media(owner: i64, by: &str, args: &V) -> Result<V> {
     if let Some(error) = files::inline_media(owner, draft, by, inline).await? {
         let message = match error {
             files::Saved::Quota => "Your files can use at most 10 GB.",
-            files::Saved::DraftGone => "That draft was deleted. Call list_drafts for current ids.",
-            files::Saved::Posted => "That draft is already posted. Create a new one.",
+            files::Saved::Draft(reason) => reason.message(),
             _ => unreachable!(),
         };
         return Err(fix(message));

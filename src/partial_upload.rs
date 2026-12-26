@@ -130,21 +130,26 @@ impl Partial {
         .await?
     }
 
-    async fn inspect(&self, ctype: &str) -> io::Result<bool> {
-        let (file, ctype) = (self.file.clone(), ctype.to_owned());
+    async fn inspect(&self, link: &Link) -> io::Result<bool> {
+        let (file, ctype) = (self.file.clone(), link.ctype.clone());
+        let count = (link.size as usize).min(512);
         rt::blocking(move || {
             let mut prefix = [0; 512];
-            let count = file.read_at(&mut prefix, 0)?;
+            file.read_exact_at(&mut prefix[..count], 0)?;
             Ok(matches_type(&ctype, &prefix[..count]))
         })
         .await?
     }
 
-    async fn append(&self, c: &mut Ctx, mut offset: u64, limit: u64) -> io::Result<u64> {
+    async fn append(&self, c: &mut Ctx, link: &Link, mut offset: u64, limit: u64) -> io::Result<Option<u64>> {
+        let sniff_at = (link.size as u64).min(512);
+        if offset >= sniff_at && !self.inspect(link).await? {
+            return Ok(None);
+        }
         let mut chunk = Vec::with_capacity(64 << 10);
         loop {
             if c.upload.read(&mut chunk).await? == 0 {
-                return Ok(offset);
+                return Ok(Some(offset));
             }
             let next = offset + chunk.len() as u64;
             if next > limit {
@@ -157,6 +162,9 @@ impl Partial {
                 Ok::<_, io::Error>(chunk)
             })
             .await??;
+            if offset < sniff_at && next >= sniff_at && !self.inspect(link).await? {
+                return Ok(None);
+            }
             offset = next;
         }
     }
@@ -214,6 +222,8 @@ async fn reserve(link: &Link) -> Result<Option<files::Saved>, pg::Error> {
     let key = link.partial_key();
     let result = if let Some(saved) = files::receipt(&mut tx, link).await? {
         Some(Saved::Done(link.id.clone(), saved))
+    } else if let Some(reason) = files::draft_refusal(&mut tx, link.owner, &link.draft).await? {
+        Some(Saved::Draft(reason))
     } else if !files::has_quota(&mut tx, link.owner, &key, link.size).await? {
         Some(Saved::Quota)
     } else {
@@ -246,13 +256,12 @@ fn io_error(c: &mut Ctx, e: &io::Error) -> Reply {
 }
 
 async fn finish(c: &mut Ctx, method: &str, link: &Link, part: &Partial) -> Reply {
-    match part.inspect(&link.ctype).await {
-        Ok(true) => {}
-        Ok(false) => {
-            discard(link, part).await;
-            return web::error(c, 415, "file_type", "The file contents do not match its type.");
+    if method == "HEAD" {
+        match part.inspect(link).await {
+            Ok(true) => {}
+            Ok(false) => return refuse_type(c, link, part).await,
+            Err(e) => return io_error(c, &e),
         }
-        Err(e) => return io_error(c, &e),
     }
     if let Err(e) = part.sync().await {
         return io_error(c, &e);
@@ -264,12 +273,17 @@ async fn finish(c: &mut Ctx, method: &str, link: &Link, part: &Partial) -> Reply
             done(c, method, link, saved)
         }
         result => {
-            if matches!(result, Ok(files::Saved::DraftGone | files::Saved::Posted | files::Saved::Expired)) {
+            if matches!(result, Ok(files::Saved::Draft(_) | files::Saved::Expired)) {
                 discard(link, part).await;
             }
             files::save_error(c, result)
         }
     }
+}
+
+async fn refuse_type(c: &mut Ctx, link: &Link, part: &Partial) -> Reply {
+    discard(link, part).await;
+    files::upload_error(c, 415, "file_type", "The file contents do not match its type.")
 }
 
 async fn discard(link: &Link, part: &Partial) {
@@ -353,7 +367,15 @@ pub async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
         }
         Ok(Some(files::Saved::Done(_, _))) => return conflict(c, size),
         Ok(None) => {}
-        Ok(Some(err)) => return files::save_error(c, Ok(err)),
+        Ok(Some(err)) => {
+            if matches!(err, files::Saved::Draft(_))
+                && let Ok(Some(part)) = app().partials.part(&link.id, false).await
+            {
+                discard(&link, &part).await;
+            }
+            return files::save_error(c, Ok(err));
+        }
+
         Err(e) => return web::internal(c, e),
     }
     let part = match app().partials.part(&link.id, method != "HEAD").await {
@@ -403,9 +425,10 @@ pub async fn route(r: &Req<'_>, c: &mut Ctx) -> Reply {
     if let Err(e) = app().files.create(Some(c.upload.len().unwrap_or(max))).await {
         return io_error(c, &e);
     }
-    match part.append(c, current, current + max).await {
-        Ok(bytes) if bytes == size => finish(c, method, &link, &part).await,
-        Ok(bytes) if method == "PATCH" => offset(c, 204, bytes),
+    match part.append(c, &link, current, current + max).await {
+        Ok(None) => refuse_type(c, &link, &part).await,
+        Ok(Some(bytes)) if bytes == size => finish(c, method, &link, &part).await,
+        Ok(Some(bytes)) if method == "PATCH" => offset(c, 204, bytes),
         Ok(_) => web::error(c, 400, "file_size", "Send the declared number of bytes or resume with PATCH."),
         Err(e) if e.kind() == io::ErrorKind::FileTooLarge => match part.truncate(current).await {
             Ok(()) => web::error(
@@ -439,12 +462,8 @@ pub async fn create(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     }
     let result = async {
         let mut db = pg::get().await?;
-        if !draft.is_empty() {
-            match files::draft_status(&mut db, owner, draft).await? {
-                None => return Ok(Err(files::Saved::DraftGone)),
-                Some(true) => return Ok(Err(files::Saved::Posted)),
-                Some(false) => {}
-            }
+        if let Some(reason) = files::draft_refusal(&mut db, owner, draft).await? {
+            return Ok(Err(files::Saved::Draft(reason)));
         }
         let link = Link::new(files::new_id(&mut db).await?, owner, draft, size, &ctype, clean_name(name), "");
         let mut descriptor = link.descriptor(&mut db, None).await?;
