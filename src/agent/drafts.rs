@@ -134,6 +134,7 @@ pub async fn save(store: &mut Store<'_>, args: &V) -> Result<V> {
             ("edited", false.into()),
             ("note", args.s("note").into()),
             ("was", V::Null),
+            ("proof", V::Null),
             ("created", store.now.as_str().into()),
             ("updated", store.now.as_str().into()),
         ]);
@@ -164,6 +165,9 @@ pub async fn save(store: &mut Store<'_>, args: &V) -> Result<V> {
         patch.set("note", note);
     }
     if text != d.s("text") {
+        if !matches!(d.get("proof"), V::Null) {
+            patch.set("proof", V::Null);
+        }
         let prev = d.get("was");
         let was = if prev.s("kind") == "agent" { prev.get("text") } else { d.get("text") };
         patch.set(

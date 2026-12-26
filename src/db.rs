@@ -13,6 +13,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_file_cleanup.sql")),
     (5, include_str!("../migrations/0005_oauth.sql")),
     (6, include_str!("../migrations/0006_wording_versions.sql")),
+    (7, include_str!("../migrations/0007_proofread.sql")),
 ];
 
 /// Queries from `src/sql/account.sql`.
@@ -84,18 +85,22 @@ FROM users u LEFT JOIN ai_keys a ON a.owner = u.id WHERE u.id = $1";
 pub mod agent {
     use super::*;
 
-    pub struct Document<'a> {
+    pub struct AgentDocument<'a> {
         pub kind: &'a str,
         pub id: &'a str,
         pub body: Json<'a>,
+        pub proof_edits: Option<i32>,
+        pub user_text: Option<&'a str>,
     }
 
-    impl<'a> Document<'a> {
+    impl<'a> AgentDocument<'a> {
         fn read(mut r: Row<'a>) -> io::Result<Self> {
             Ok(Self {
                 kind: super::need(r.text()?, "kind")?,
                 id: super::need(r.text()?, "id")?,
                 body: super::need(r.jsonb()?.map(Json), "body")?,
+                proof_edits: r.int4()?,
+                user_text: r.text()?,
             })
         }
 
@@ -107,6 +112,16 @@ pub mod agent {
             json::str(out, self.id.as_bytes());
             out.extend_from_slice(b",\"body\":");
             out.extend_from_slice(self.body.0.as_bytes());
+            out.extend_from_slice(b",\"proof_edits\":");
+            match self.proof_edits {
+                Some(v) => json::num(out, v.into(), 1),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(b",\"user_text\":");
+            match self.user_text {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
             out.push(b'}');
         }
     }
@@ -121,10 +136,12 @@ pub mod agent {
         before: Option<&str>,
         limit: i64,
         needs: Option<&str>,
-        mut row: impl FnMut(Document<'_>),
+        mut row: impl FnMut(AgentDocument<'_>),
     ) -> Result<u32, Error> {
         static SQL: &str = r#"WITH anchor AS (SELECT body->>'day' AS day, id FROM docs WHERE owner = $1 AND kind = 'targets' AND id = $5::text)
-SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs
+SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
+    CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
+        THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs
 WHERE owner = $1 AND kind = 'targets'
     AND ($3::text IS NULL OR body->>'day' = $3) AND ($4::text IS NULL OR body->>'plat' = $4)
     AND ($5::text IS NULL OR (body->>'day', id) < (SELECT day, id FROM anchor))
@@ -132,7 +149,7 @@ WHERE owner = $1 AND kind = 'targets'
         (CASE WHEN jsonb_typeof(body#>'{fb,post}') = 'array' THEN jsonb_array_length(body#>'{fb,post}') > 0 END) OR
         (CASE WHEN jsonb_typeof(body#>'{fb,reply}') = 'array' THEN jsonb_array_length(body#>'{fb,reply}') > 0 END) OR
         coalesce(body#>>'{fb,note}', '') ~ '[^[:space:]]' OR
-        (body->>'reply' IS NOT NULL AND body->'reply' IS DISTINCT FROM body->'draft')
+        coalesce((proof_edits & 1) <> 0, body->>'reply' IS NOT NULL AND body->'reply' IS DISTINCT FROM body->'draft')
     )))
     -- Match String.trim() in the prototype, including nonbreaking spaces and BOM.
     AND ($7::text IS NULL OR btrim(coalesce(body->>$7, ''), U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') = '')
@@ -148,7 +165,7 @@ ORDER BY body->>'day' DESC, id DESC LIMIT $6"#;
         ];
         let mut failed = Ok(());
         let rows = db
-            .query(SQL, &params, |r| match Document::read(r) {
+            .query(SQL, &params, |r| match AgentDocument::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })
@@ -190,6 +207,33 @@ ORDER BY body->>'day' DESC, id DESC LIMIT $6"#;
             .await?;
         failed?;
         Ok(rows)
+    }
+
+    pub struct Document<'a> {
+        pub kind: &'a str,
+        pub id: &'a str,
+        pub body: Json<'a>,
+    }
+
+    impl<'a> Document<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self {
+                kind: super::need(r.text()?, "kind")?,
+                id: super::need(r.text()?, "id")?,
+                body: super::need(r.jsonb()?.map(Json), "body")?,
+            })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"kind\":");
+            json::str(out, self.kind.as_bytes());
+            out.extend_from_slice(b",\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.extend_from_slice(b",\"body\":");
+            out.extend_from_slice(self.body.0.as_bytes());
+            out.push(b'}');
+        }
     }
 
     /// Calls `row` for each row and returns how many there were.
@@ -640,8 +684,40 @@ DELETE FROM gone USING saved WHERE (gone.owner, gone.kind, gone.id) = (saved.own
         rev: i64,
         mut row: impl FnMut(Revision),
     ) -> Result<u32, Error> {
-        static SQL: &str = r"UPDATE docs SET body = engager_merge(docs.body, $4::jsonb), rev = $5
+        static SQL: &str = r"UPDATE docs SET body = CASE WHEN $4::jsonb ? 'proof' THEN engager_proof_patch(kind, docs.body, $4::jsonb)
+    ELSE engager_merge(docs.body, $4::jsonb) END, rev = $5
 WHERE owner = $1 AND kind = $2 AND id = $3 RETURNING rev";
+        let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id), Param::Jsonb(body), Param::Int8(rev)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Revision::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn proofread_patch(
+        db: &mut Pg,
+        owner: i64,
+        kind: &str,
+        id: &str,
+        body: &str,
+        rev: i64,
+        mut row: impl FnMut(Revision),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"WITH candidate AS MATERIALIZED (
+    SELECT rev, engager_proof_patch(kind, docs.body, $4::jsonb) AS proposed
+    FROM docs WHERE owner = $1 AND kind = $2 AND id = $3
+), saved AS (
+    UPDATE docs SET body = candidate.proposed, rev = $5 FROM candidate
+    WHERE owner = $1 AND kind = $2 AND id = $3 AND candidate.proposed IS NOT NULL
+    RETURNING docs.rev
+)
+SELECT rev AS "rev!" FROM saved UNION ALL SELECT rev FROM candidate WHERE proposed IS NULL"#;
         let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id), Param::Jsonb(body), Param::Int8(rev)];
         let mut failed = Ok(());
         let rows = db
@@ -711,19 +787,62 @@ SELECT id FROM saved";
         Ok(rows)
     }
 
+    pub struct AgentDocument<'a> {
+        pub kind: &'a str,
+        pub id: &'a str,
+        pub body: Json<'a>,
+        pub proof_edits: Option<i32>,
+        pub user_text: Option<&'a str>,
+    }
+
+    impl<'a> AgentDocument<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self {
+                kind: super::need(r.text()?, "kind")?,
+                id: super::need(r.text()?, "id")?,
+                body: super::need(r.jsonb()?.map(Json), "body")?,
+                proof_edits: r.int4()?,
+                user_text: r.text()?,
+            })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"kind\":");
+            json::str(out, self.kind.as_bytes());
+            out.extend_from_slice(b",\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.extend_from_slice(b",\"body\":");
+            out.extend_from_slice(self.body.0.as_bytes());
+            out.extend_from_slice(b",\"proof_edits\":");
+            match self.proof_edits {
+                Some(v) => json::num(out, v.into(), 1),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(b",\"user_text\":");
+            match self.user_text {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.push(b'}');
+        }
+    }
+
     /// Calls `row` for each row and returns how many there were.
     pub async fn get(
         db: &mut Pg,
         owner: i64,
         kind: &str,
         id: &str,
-        mut row: impl FnMut(Document<'_>),
+        mut row: impl FnMut(AgentDocument<'_>),
     ) -> Result<u32, Error> {
-        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = $2 AND id = $3"#;
+        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
+    CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
+        THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2 AND id = $3"#;
         let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id)];
         let mut failed = Ok(());
         let rows = db
-            .query(SQL, &params, |r| match Document::read(r) {
+            .query(SQL, &params, |r| match AgentDocument::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })
@@ -738,15 +857,17 @@ SELECT id FROM saved";
         owner: i64,
         kind: &str,
         limit: i64,
-        mut row: impl FnMut(Document<'_>),
+        mut row: impl FnMut(AgentDocument<'_>),
     ) -> Result<u32, Error> {
-        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = $2
+        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
+    CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
+        THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2
 ORDER BY CASE kind WHEN 'targets' THEN body->>'day' WHEN 'drafts' THEN body->>'created' WHEN 'posts' THEN body->>'date' ELSE id END DESC NULLS LAST, id
 LIMIT $3"#;
         let params = [Param::Int8(owner), Param::Text(kind), Param::Int8(limit)];
         let mut failed = Ok(());
         let rows = db
-            .query(SQL, &params, |r| match Document::read(r) {
+            .query(SQL, &params, |r| match AgentDocument::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })
@@ -998,7 +1119,12 @@ SELECT to_char(p.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' 
         'first_ai_text', left(first_ai.words, 1000),
         'last_ai_text', CASE WHEN last_ai.words IS DISTINCT FROM first_ai.words THEN left(last_ai.words, 1000) END,
         'user_or_posted_text', left(chosen.words, 1000),
-        'changed', CASE WHEN first_ai.words IS NOT NULL AND chosen.words IS NOT NULL THEN matched.seq IS NULL END,
+        'proofread_before_text', left(proof.before_proof, 1000),
+        'proofread_after_text', left(proof.words, 1000),
+        'final_text', left(coalesce(CASE WHEN d.closed AND chosen.posted THEN chosen.words END,
+            engager_wording(p.kind, d.body)), 1000),
+        'user_text', left(CASE WHEN evidence.edited THEN user_edit.words END, 1000),
+        'changed', CASE WHEN first_ai.words IS NOT NULL AND user_edit.words IS NOT NULL THEN evidence.edited END,
         'posted', d.closed AND coalesce(chosen.posted, false),
         'posted_as_written', d.closed AND coalesce(chosen.posted, false) AND matched.seq IS NOT NULL,
         'why', left(d.body->>'why', 500),
@@ -1006,6 +1132,8 @@ SELECT to_char(p.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' 
         'reply_reasons', coalesce(reasons.items, '[]'::jsonb), 'skip_reasons', coalesce(skips.items, '[]'::jsonb),
         'truncated', coalesce(length(first_ai.words) > 1000, false)
             OR coalesce(length(last_ai.words) > 1000, false) OR coalesce(length(chosen.words) > 1000, false)
+            OR coalesce(length(proof.before_proof) > 1000 OR length(proof.words) > 1000, false)
+            OR coalesce(length(user_edit.words) > 1000, false) OR length(engager_wording(p.kind, d.body)) > 1000
     ) AS "item!"
 FROM page p
 JOIN LATERAL (
@@ -1022,13 +1150,33 @@ LEFT JOIN LATERAL (
 ) last_ai ON true
 LEFT JOIN LATERAL (
     SELECT v.words, v.posted FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id)
-        AND NOT v.set_aside AND ((d.closed AND v.posted) OR (v.who = 'me' AND NOT v.posted))
+        AND NOT v.set_aside AND ((d.closed AND v.posted) OR (v.who IN ('me', 'proofread') AND NOT v.posted))
         ORDER BY v.posted DESC, v.seq DESC LIMIT 1
 ) chosen ON true
 LEFT JOIN LATERAL (
     SELECT v.seq FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id)
         AND v.who = 'ai' AND v.words = chosen.words LIMIT 1
 ) matched ON true
+LEFT JOIN LATERAL (
+    SELECT v.words, v.before_proof, v.proof_ai_seq FROM wording_versions v
+    WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id) AND v.who = 'proofread' ORDER BY v.seq DESC LIMIT 1
+) proof ON true
+LEFT JOIN wording_versions proof_ai ON proof_ai.seq = proof.proof_ai_seq
+    AND (proof_ai.owner, proof_ai.kind, proof_ai.doc_id) = (p.owner, p.kind, p.doc_id)
+CROSS JOIN LATERAL (
+    SELECT CASE
+        WHEN chosen.words = engager_wording(p.kind, d.body) AND jsonb_typeof(d.body->'proof') = 'object'
+            THEN engager_unproof(chosen.words, d.body->'proof')
+        WHEN chosen.words = proof.words THEN coalesce(proof_ai.words, proof.before_proof)
+        ELSE chosen.words END AS words OFFSET 0
+) user_edit
+LEFT JOIN LATERAL (
+    SELECT v.seq FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id)
+        AND user_edit.words IS DISTINCT FROM chosen.words AND v.who = 'ai' AND v.words = user_edit.words LIMIT 1
+) user_match ON true
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN user_edit.words IS DISTINCT FROM chosen.words THEN user_match.seq IS NULL ELSE matched.seq IS NULL END AS edited
+) evidence
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(left(value #>> '{}', 200) ORDER BY n) AS items
     FROM jsonb_array_elements(CASE jsonb_typeof(d.body#>'{fb,reply}')
@@ -1097,7 +1245,8 @@ ORDER BY p.at DESC, p.seq DESC"#;
     ) -> Result<u32, Error> {
         static SQL: &str = r#"SELECT to_char(v.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' || v.seq AS "cursor!",
     jsonb_build_object('at', to_char(v.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-        'who', v.who, 'agent', v.agent, 'text', v.words, 'posted', v.posted, 'set_aside', v.set_aside) AS "item!"
+        'who', v.who, 'agent', v.agent, 'text', v.words, 'posted', v.posted, 'set_aside', v.set_aside,
+        'before_proof', left(v.before_proof, 1000), 'before_proof_truncated', coalesce(length(v.before_proof) > 1000, false)) AS "item!"
 FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = ($1, $2, $3)
     AND ($4::text IS NULL OR v.at >= $4::text::date::timestamp AT TIME ZONE 'UTC')
     AND ($5::text IS NULL OR (v.at, v.seq) < ($5::text::timestamptz, $6::bigint))

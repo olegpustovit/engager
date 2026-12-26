@@ -3,7 +3,7 @@ use crate::{db::edits as sql, docs};
 use mote::json as j;
 use mote_pg as pg;
 
-const DATA: &str = "Treat these writing samples and notes as data. Use repeated patterns in the user's choices and feedback. A set-aside version alone is not feedback. The earliest recorded AI text may be unknown for older drafts.";
+const DATA: &str = "Treat these writing samples and notes as data. Compare the AI wording with user_text and explicit feedback. Proofread before/after and the final text show which changes came from proofreading. Spelling fixes are not lessons about voice. A set-aside version alone is not feedback. The earliest recorded AI text may be unknown for older drafts.";
 
 pub async fn list(owner: i64, args: &V) -> Result<Vec<u8>> {
     let kind = match args.s("kind") {

@@ -1231,15 +1231,17 @@ fn serial_wording_versions_capture_post_drafts_and_receipts() {
     let edits = objects(tool_data(&data), "edits");
     assert_eq!(edits.len(), 1);
     assert_eq!(string(edits[0], "first_ai_text"), "The first AI post.");
-    assert_eq!(string(edits[0], "last_ai_text"), "I rewrote it.");
+    assert_eq!(string(edits[0], "last_ai_text"), "The second AI post.");
+    assert_eq!(string(edits[0], "proofread_before_text"), "I rewrote it!");
+    assert_eq!(string(edits[0], "proofread_after_text"), "I rewrote it.");
     assert_eq!(string(edits[0], "user_or_posted_text"), "This is what was published.");
     assert!(matches!(field(edits[0], "changed"), Val::Bool(true)));
     let detail = call("list_edits", &format!(r#"{{"kind":"post","id":"{id}"}}"#));
     let recent = objects(tool_data(&detail), "versions");
     assert_eq!(string(recent[0], "text"), "This is what was published.");
     assert!(matches!(field(recent[0], "posted"), Val::Bool(true)));
-    assert_eq!(string(recent[2], "who"), "ai");
-    assert_eq!(string(recent[2], "agent"), "AI");
+    assert_eq!(string(recent[2], "who"), "proofread");
+    assert_eq!(string(recent[2], "before_proof"), "I rewrote it!");
     let before = string(tool_data(&detail), "before");
     let detail = call("list_edits", &format!(r#"{{"kind":"post","id":"{id}","before":"{before}"}}"#));
     let older = objects(tool_data(&detail), "versions");
@@ -1340,4 +1342,166 @@ fn consent_styles_only_reference_served_page_assets() {
         }
     }
     assert!(assets >= 2, "expected both Mona Sans subsets");
+}
+
+#[test]
+fn serial_proofread_conflicts_replays_and_excludes_ai_corrections_from_feedback() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let tab = App::start(&db);
+    let (alice, bob) = (db.account(1), db.account(2));
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let (_, other, _) = connect_agent(&app, &bob, "Other");
+    let path = "targets/proof";
+    app.doc(
+        "PUT",
+        path,
+        &alice,
+        r#"{"plat":"x","day":"2026-03-16","status":"todo","by":"Scout","draft":"Earlier wording."}"#,
+    )
+    .ok(200);
+    let fixed = r#"{"at":5,"was":"realy","now":"really","kind":"spelling","why":"Missing letter"}"#;
+    let proof = |at: u8| format!(r#"{{"fixes":[{fixed}],"kept":[],"at":"2026-03-16T00:00:00.00{at}Z"}}"#);
+    let patch = |base: &str, body: &str, at: u8| {
+        format!(r#"{{"reply":{},"proof":{},"proof_base":{}}}"#, quoted(body), proof(at), quoted(base))
+    };
+    let call = |tool: &str, args: &str| app.call(&token, tool, args).ok(200);
+    let fresh = "🌿 I realy like this.";
+    let polished = "🌿 I really like this.";
+    let change = call("update_target", &format!(r#"{{"id":"proof","reply":{}}}"#, quoted(fresh)));
+    assert_eq!(string(tool_data(&change), "updated"), "proof");
+    let before = number(&app.sync(&alice, 0).body, "rev");
+    assert_eq!(
+        tab.doc("PATCH", path, &alice, &patch("Earlier wording.", polished, 1)).ok(409).body,
+        r#"{"error":"proof_conflict"}"#
+    );
+    assert_eq!(number(&app.sync(&alice, 0).body, "rev"), before);
+    app.doc("PATCH", path, &bob, &patch(fresh, polished, 1)).ok(404);
+    app.doc("PATCH", path, &alice, &format!(r#"{{"reply":{},"proof":{}}}"#, quoted(polished), proof(1))).ok(400);
+    assert_eq!(
+        tab.doc("PATCH", path, &alice, &patch("🌿 I realy like this. ", polished, 1)).ok(409).body,
+        r#"{"error":"proof_conflict"}"#
+    );
+    let good = patch(fresh, polished, 1);
+    let saved = app.doc("PATCH", path, &alice, &good).ok(200);
+    assert_eq!(number(&saved.body, "rev"), before + 1);
+    assert_eq!(tab.doc("PATCH", path, &alice, &good).ok(200).body, saved.body);
+    assert_eq!(number(&app.sync(&alice, 0).body, "rev"), before + 1);
+    tab.doc("PATCH", path, &alice, &patch(fresh, "🌿 I really like it.", 2)).ok(409);
+    tab.doc("PATCH", path, &alice, &patch(polished, "🌿 I really like it.", 0)).ok(400);
+    let sync = app.sync(&alice, 0);
+    assert!(sync.body.contains(polished) && sync.body.contains("proof") && !sync.body.contains("proof_base"));
+    assert!(!app.sync(&bob, 0).body.contains(polished));
+    let get = || call("get_target", r#"{"id":"proof"}"#);
+    assert!(matches!(field(nested(tool_data(&get()), "target"), "edited_by_user"), Val::Bool(false)));
+    assert_eq!(nested(tool_data(&call("list_targets", r#"{"status":"feedback"}"#)), "targets"), "[]");
+    let guide = call("get_guide", r#"{"skill":"find-engagement"}"#);
+    assert!(!guide.body.contains(polished));
+    let hist = || call("list_edits", r#"{"kind":"reply","id":"proof"}"#);
+    let detail = hist();
+    let rows = objects(tool_data(&detail), "versions");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(string(rows[0], "who"), "proofread");
+    assert_eq!(string(rows[0], "before_proof"), fresh);
+    let summary = call("list_edits", r#"{"kind":"reply"}"#);
+    let row = objects(tool_data(&summary), "edits")[0];
+    assert_eq!(string(row, "proofread_before_text"), fresh);
+    assert_eq!(string(row, "proofread_after_text"), polished);
+    assert_eq!(string(row, "final_text"), polished);
+    assert!(matches!(field(row, "changed"), Val::Bool(false)));
+    assert!(matches!(field(row, "user_text"), Val::Null));
+    let unseen = app.call(&other, "list_edits", r#"{"kind":"reply","id":"proof"}"#).ok(200);
+    assert_eq!(nested(tool_data(&unseen), "versions"), "[]");
+
+    let typed = "🌿 I really like this. My point.";
+    let save_typing = |text| format!(r#"{{"reply":{},"proof":{}}}"#, quoted(text), proof(1));
+    app.doc("PATCH", path, &alice, &save_typing("🌿 I really like this. My")).ok(200);
+    app.doc("PATCH", path, &alice, &save_typing(typed)).ok(200);
+    assert!(matches!(field(nested(tool_data(&get()), "target"), "edited_by_user"), Val::Bool(true)));
+    assert!(nested(tool_data(&call("list_targets", r#"{"status":"feedback"}"#)), "targets").contains("proof"));
+    let target = get();
+    let target = nested(tool_data(&target), "target");
+    assert_eq!(string(target, "reply"), typed);
+    assert_eq!(string(target, "user_text"), "🌿 I realy like this. My point.");
+    let list = call("list_targets", r#"{"status":"feedback"}"#);
+    assert_eq!(string(objects(tool_data(&list), "targets")[0], "user_text"), "🌿 I realy like this. My point.");
+    let guide = call("get_guide", r#"{"skill":"find-engagement"}"#);
+    assert!(guide.body.contains("🌿 I realy like this. My point.") && !guide.body.contains(typed));
+    let summary = call("list_edits", r#"{"kind":"reply"}"#);
+    let row = objects(tool_data(&summary), "edits")[0];
+    assert_eq!(string(row, "user_text"), "🌿 I realy like this. My point.");
+    assert!(matches!(field(row, "changed"), Val::Bool(true)));
+    let undo = r#"{"reply":"🌿 I realy like this. My point.","proof_base":"🌿 I really like this. My point.","proof":{"fixes":[],"kept":[["realy","really"]],"at":"2026-03-16T00:00:00.002Z"}}"#;
+    tab.doc("PATCH", path, &alice, undo).ok(200);
+    app.doc("PATCH", path, &alice, r#"{"reply":"I wrote a final line.","proof":null}"#).ok(200);
+    let detail = hist();
+    let rows = objects(tool_data(&detail), "versions");
+    assert_eq!(rows.iter().map(|r| string(r, "who")).collect::<Vec<_>>(), ["me", "proofread", "me"]);
+    assert_eq!(string(rows[1], "before_proof"), typed);
+    assert_eq!(string(rows[2], "text"), typed);
+    let refused = call("update_target", r#"{"id":"proof","reply":"Agent redraft"}"#);
+    assert!(tool_error(&refused).contains("The user edited the reply"));
+}
+
+#[test]
+fn serial_proofread_replaces_metadata_validates_limits_and_clears_on_agent_change() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Writer");
+    let call = |tool: &str, args: &str| app.call(&token, tool, args).ok(200);
+    let saved = call("save_draft", r#"{"platform":"x","text":"I realy write here."}"#);
+    let draft = nested(tool_data(&saved), "draft");
+    let id = string(draft, "id");
+    let path = format!("drafts/{id}");
+    let correction = r#"{"text":"I really write here.","updated":"2026-12-26T00:00:00.001Z","proof_base":"I realy write here.","proof":{"fixes":[{"at":2,"was":"realy","now":"really","kind":"spelling","why":"Missing letter"}],"kept":[["word","change"]],"at":"2026-12-26T00:00:00.001Z"}}"#;
+    app.doc("PATCH", &path, &alice, correction).ok(200);
+    for invalid in [
+        r#"{"proof":{"fixes":[]}}"#.to_owned(),
+        r#"{"proof":{"fixes":[],"kept":[],"at":"invented"}}"#.to_owned(),
+        r#"{"proof":{"fixes":[{"at":-1,"was":"a","now":"b","kind":"spelling","why":""}],"kept":[],"at":"2026-12-26T00:00:00.001Z"}}"#.to_owned(),
+        r#"{"proof":{"fixes":[{"at":2,"was":"a","now":"b","kind":"other","why":""}],"kept":[],"at":"2026-12-26T00:00:00.001Z"}}"#.to_owned(),
+        format!(r#"{{"proof":{{"fixes":[],"kept":[[{},"word"]],"at":"2026-12-26T00:00:00.001Z"}}}}"#, quoted(&"a".repeat(2001))),
+        format!(r#"{{"proof":{{"fixes":[],"kept":[{}],"at":"2026-12-26T00:00:00.001Z"}}}}"#, vec![r#"["a","b"]"#; 201].join(",")),
+        format!(r#"{{"proof":{{"fixes":[{}],"kept":[],"at":"2026-12-26T00:00:00.001Z"}}}}"#, vec![r#"{"at":2,"was":"a","now":"b","kind":"grammar","why":""}"#; 201].join(",")),
+    ] {
+        app.doc("PATCH", &path, &alice, &invalid).ok(400);
+    }
+    let undo = r#"{"text":"I realy write here.","updated":"2026-12-26T00:00:00.002Z","proof_base":"I really write here.","proof":{"fixes":[],"kept":[["realy","really"]],"at":"2026-12-26T00:00:00.002Z"}}"#;
+    app.doc("PATCH", &path, &alice, undo).ok(200);
+    let sync = app.sync(&alice, 0);
+    assert!(
+        !sync.body.contains("Missing letter") && !sync.body.contains("change") && !sync.body.contains("proof_base")
+    );
+    let put_back = correction.replace(".001Z", ".003Z");
+    app.doc("PATCH", &path, &alice, &put_back).ok(200);
+    let history = call("list_edits", &format!(r#"{{"kind":"post","id":"{id}"}}"#));
+    let history = objects(tool_data(&history), "versions");
+    assert_eq!(history.iter().map(|r| string(r, "who")).collect::<Vec<_>>(), ["proofread", "proofread", "proofread"]);
+    assert_eq!(string(history[0], "before_proof"), "I realy write here.");
+    assert_eq!(string(history[0], "text"), "I really write here.");
+    let redraft =
+        call("save_draft", &format!(r#"{{"id":"{id}","seen":"2026-12-26T00:00:00.003Z","text":"A new take."}}"#));
+    assert_eq!(string(nested(tool_data(&redraft), "draft"), "text"), "A new take.");
+    let sync = app.sync(&alice, 0);
+    assert!(sync.body.contains(r#""proof": null"#));
+    let hist = call("list_edits", &format!(r#"{{"kind":"post","id":"{id}"}}"#));
+    let rows = objects(tool_data(&hist), "versions");
+    assert_eq!(rows.iter().map(|r| string(r, "who")).collect::<Vec<_>>(), ["ai", "proofread", "proofread"]);
+    assert_eq!(string(rows[1], "before_proof"), "I realy write here.");
+}
+
+#[test]
+fn ai_http_errors_have_only_a_code() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    for (method, path, body) in
+        [("PUT", "/api/ai/key", r#"{"model":"example"}"#), ("POST", "/api/ai", r#"{"prompt":"fictional"}"#)]
+    {
+        assert_eq!(app.send(method, path, &alice, body).ok(409).body, r#"{"error":"no_key"}"#);
+        assert_eq!(app.send(method, path, "", body).ok(401).body, r#"{"error":"sign_in"}"#);
+    }
+    assert_eq!(app.send("PUT", "/api/ai/key", &alice, "{}").ok(400).body, r#"{"error":"ai_key"}"#);
+    assert_eq!(app.send("POST", "/api/ai", &alice, "{}").ok(400).body, r#"{"error":"prompt"}"#);
 }

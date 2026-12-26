@@ -11,6 +11,7 @@ use std::{
 };
 
 pub const DOCUMENT_BYTES: usize = 256 << 10;
+pub const PROOF_PATCH_BYTES: usize = 2 * DOCUMENT_BYTES + 1024;
 pub const IMPORT_BYTES: usize = 16 << 20;
 
 pub fn valid_id(id: &str) -> bool {
@@ -45,6 +46,7 @@ fn object(body: &[u8]) -> Option<&str> {
 
 pub fn failed(c: &mut Ctx, e: pg::Error) -> Reply {
     match (e.sqlstate(), e.constraint()) {
+        (Some("P0701"), _) => web::const_json(409, br#"{"error":"proof_conflict"}"#),
         (_, Some("docs_body")) => web::error(c, 413, "too_large", "A document can be at most 256 KB."),
         (Some("23514" | "22P02" | "22P05" | "22003"), _) => {
             web::error(c, 400, "invalid_document", "That document has invalid fields.")
@@ -55,10 +57,24 @@ pub fn failed(c: &mut Ctx, e: pg::Error) -> Reply {
 
 pub async fn write(owner: i64, document: &str, r: &Req<'_>, c: &mut Ctx) -> Reply {
     let Some((kind, id)) = path(document) else { return web::not_found(c) };
+    let mut proof_save = false;
     let body = match r.method {
         "DELETE" if kind == "guide" => return web::error(c, 409, "guide", "The guide cannot be deleted."),
         "DELETE" => "",
-        "PUT" | "PATCH" => {
+        "PATCH" => {
+            let valid = j::object(r.body, |key, _| {
+                proof_save |= key == "proof_base";
+                true
+            });
+            if r.body.len() > if proof_save { PROOF_PATCH_BYTES } else { DOCUMENT_BYTES } {
+                return web::error(c, 413, "too_large", "A document can be at most 256 KB.");
+            }
+            let Some(body) = valid.and_then(|()| std::str::from_utf8(r.body).ok()) else {
+                return web::error(c, 400, "invalid_document", "Send a JSON object.");
+            };
+            body
+        }
+        "PUT" => {
             if r.body.len() > DOCUMENT_BYTES {
                 return web::error(c, 413, "too_large", "A document can be at most 256 KB.");
             }
@@ -73,21 +89,22 @@ pub async fn write(owner: i64, document: &str, r: &Req<'_>, c: &mut Ctx) -> Repl
         let mut db = pg::get().await?;
         let mut tx = db.transaction().await?;
         let rev = bump(&mut tx, owner).await?;
+        let mut written = None;
         let result = match r.method {
-            "PUT" => sql::put(&mut tx, owner, kind, id, body, rev).await.map(|()| true),
-            "PATCH" => sql::patch(&mut tx, owner, kind, id, body, rev, |_| {}).await.map(|n| n != 0),
-            _ => sql::remove(&mut tx, owner, kind, id, rev).await.map(|()| true),
+            "PUT" => sql::put(&mut tx, owner, kind, id, body, rev).await.map(|()| Some(rev)),
+            "PATCH" if proof_save => {
+                sql::proofread_patch(&mut tx, owner, kind, id, body, rev, |row| written = Some(row.rev))
+                    .await
+                    .map(|_| written)
+            }
+            "PATCH" => sql::patch(&mut tx, owner, kind, id, body, rev, |_| {}).await.map(|n| (n != 0).then_some(rev)),
+            _ => sql::remove(&mut tx, owner, kind, id, rev).await.map(|()| Some(rev)),
         };
         match result {
-            Ok(true) => {
-                web::finish(tx, true).await?;
-                Ok(Some(rev))
-            }
-            other => {
-                tx.rollback().await?;
-                other.map(|_| None)
-            }
+            Ok(Some(saved)) if saved == rev => web::finish(tx, true).await?,
+            _ => tx.rollback().await?,
         }
+        result
     }
     .await;
     match saved {

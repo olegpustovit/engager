@@ -163,7 +163,7 @@ pub async fn add(store: &mut Store<'_>, args: &V) -> Result<V> {
     Ok(result)
 }
 
-fn brief(id: &str, body: &V) -> V {
+fn brief(id: &str, body: &V, proof_edits: Option<i32>, user_text: Option<&str>) -> V {
     let mut short =
         body.project(&["day", "status", "url", "name", "handle", "role", "posted", "why", "draft", "fb", "learned"]);
     short.set("id", id);
@@ -171,7 +171,10 @@ fn brief(id: &str, body: &V) -> V {
     short.set("followers", body.get("fol").clone());
     short.set("summary", body.s("summary"));
     short.set("reply", body.get("reply").clone());
-    short.set("edited_by_user", guide::edited(body));
+    short.set("edited_by_user", guide::edited(body, proof_edits));
+    if let Some(user_text) = user_text {
+        short.set("user_text", user_text);
+    }
     short.set("feedback", guide::notes(body).into_iter().map(V::from).collect::<Vec<_>>());
     short
 }
@@ -194,7 +197,7 @@ pub async fn list(store: &mut Store<'_>, args: &V) -> Result<V> {
         args.get("needs").string(),
         |row| {
             if let Some(body) = V::parse(row.body.0) {
-                let mut short = brief(row.id, &body);
+                let mut short = brief(row.id, &body, row.proof_edits, row.user_text);
                 let text = body.s("text");
                 let mut units = 0;
                 let end = text.char_indices().find_map(|(i, c)| {
@@ -212,8 +215,8 @@ pub async fn list(store: &mut Store<'_>, args: &V) -> Result<V> {
 }
 
 pub async fn get(store: &mut Store<'_>, args: &V) -> Result<V> {
-    let Doc { id, body } = find(store, args.s("id")).await?;
-    let mut target = brief(&id, &body);
+    let Doc { id, body, proof_edits, user_text } = find(store, args.s("id")).await?;
+    let mut target = brief(&id, &body, proof_edits, user_text.as_deref());
     target.set("text", body.s("text"));
     target.set("done_at", body.get("doneAt").clone());
     target.set("replied_url", body.get("replyUrl").clone());
@@ -224,7 +227,7 @@ pub async fn get(store: &mut Store<'_>, args: &V) -> Result<V> {
 
 pub async fn update(store: &mut Store<'_>, args: &V) -> Result<V> {
     let id = args.s("id");
-    let target = find(store, id).await?.body;
+    let Doc { body: target, proof_edits, .. } = find(store, id).await?;
     if let Some(text) = args.get("text").string() {
         if trim(text).is_empty() {
             return Err(fix(format!("Target {id}: text is empty. Leave it out to keep what is saved.")));
@@ -238,6 +241,11 @@ pub async fn update(store: &mut Store<'_>, args: &V) -> Result<V> {
     let mut patch = args.project(&["why"]);
     if let Some(reply) = args.get("reply").string() {
         patch.set("draft", reply);
+        if !matches!(target.get("proof"), V::Null)
+            && (target.s("draft") != reply || target.get("reply").string().is_some_and(|s| s != reply))
+        {
+            patch.set("proof", V::Null);
+        }
         if !matches!(target.get("reply"), V::Null) {
             patch.set("reply", V::Null);
         }
@@ -247,7 +255,7 @@ pub async fn update(store: &mut Store<'_>, args: &V) -> Result<V> {
         if target.s("status") != "todo" {
             return Err(fix(format!("Target {id} is not todo. Only todo targets can get a new reply or why.")));
         }
-        if guide::edited(&target) {
+        if guide::edited(&target, proof_edits) {
             return Err(fix(format!("The user edited the reply for target {id}. Leave their reply as it is.")));
         }
         patch.set("by", store.by);
@@ -401,11 +409,13 @@ pub async fn delete(store: &mut Store<'_>, args: &V) -> Result<V> {
     let asked = matches!(args.get("user_asked"), V::Bool(true));
     let (mut deleted, mut not_found) = (Vec::new(), Vec::new());
     for id in unique(args) {
-        let Some(Doc { body, .. }) = store.get("targets", id).await? else {
+        let Some(Doc { body, proof_edits, .. }) = store.get("targets", id).await? else {
             not_found.push(id.into());
             continue;
         };
-        if !asked && (body.s("status") != "todo" || guide::edited(&body) || !guide::notes(&body).is_empty()) {
+        if !asked
+            && (body.s("status") != "todo" || guide::edited(&body, proof_edits) || !guide::notes(&body).is_empty())
+        {
             return Err(fix(format!(
                 "Target {id} was replied to, skipped, edited or commented on. Nothing was deleted. Delete it only when the user asks, with user_asked: true."
             )));

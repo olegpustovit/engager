@@ -44,8 +44,20 @@ WITH saved AS (
 DELETE FROM gone USING saved WHERE (gone.owner, gone.kind, gone.id) = (saved.owner, saved.kind, saved.id);
 
 -- name: patch(owner, kind, id, body, rev) -> Revision
-UPDATE docs SET body = engager_merge(docs.body, $4::jsonb), rev = $5
+UPDATE docs SET body = CASE WHEN $4::jsonb ? 'proof' THEN engager_proof_patch(kind, docs.body, $4::jsonb)
+    ELSE engager_merge(docs.body, $4::jsonb) END, rev = $5
 WHERE owner = $1 AND kind = $2 AND id = $3 RETURNING rev;
+
+-- name: proofread_patch(owner, kind, id, body, rev) -> Revision
+WITH candidate AS MATERIALIZED (
+    SELECT rev, engager_proof_patch(kind, docs.body, $4::jsonb) AS proposed
+    FROM docs WHERE owner = $1 AND kind = $2 AND id = $3
+), saved AS (
+    UPDATE docs SET body = candidate.proposed, rev = $5 FROM candidate
+    WHERE owner = $1 AND kind = $2 AND id = $3 AND candidate.proposed IS NOT NULL
+    RETURNING docs.rev
+)
+SELECT rev AS "rev!" FROM saved UNION ALL SELECT rev FROM candidate WHERE proposed IS NULL;
 
 -- name: remove(owner, kind, id, rev)
 WITH removed AS (DELETE FROM docs WHERE owner = $1 AND kind = $2 AND id = $3 RETURNING owner, kind, id)
@@ -63,11 +75,15 @@ WITH saved AS (
 )
 SELECT id FROM saved;
 
--- name: get(owner, kind, id) -> Document
-SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = $2 AND id = $3;
+-- name: get(owner, kind, id) -> AgentDocument
+SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
+    CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
+        THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2 AND id = $3;
 
--- name: list(owner, kind, limit) -> Document
-SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs WHERE owner = $1 AND kind = $2
+-- name: list(owner, kind, limit) -> AgentDocument
+SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
+    CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
+        THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2
 ORDER BY CASE kind WHEN 'targets' THEN body->>'day' WHEN 'drafts' THEN body->>'created' WHEN 'posts' THEN body->>'date' ELSE id END DESC NULLS LAST, id
 LIMIT $3;
 

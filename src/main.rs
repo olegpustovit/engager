@@ -57,6 +57,9 @@ fn take(r: &Req<'_>) -> Take {
     Take::Whole(match (r.method, r.path) {
         ("POST", "/api/import") => docs::IMPORT_BYTES,
         ("POST", "/api/ai") => 6 * ai::PROMPT_BYTES + 1024,
+        ("PATCH", path) if path.starts_with("/api/docs/targets/") || path.starts_with("/api/docs/drafts/") => {
+            docs::PROOF_PATCH_BYTES + 1
+        }
         // A batch can carry 50 full posts, including text escaped in the JSON request.
         ("POST", "/mcp") => 8 << 20,
         _ => docs::DOCUMENT_BYTES + 1,

@@ -63,10 +63,17 @@ impl From<pg::Error> for Error {
 struct Doc {
     id: String,
     body: V,
+    proof_edits: Option<i32>,
+    user_text: Option<String>,
 }
 
-fn read_doc(id: &str, body: &str) -> Doc {
-    Doc { id: id.into(), body: V::parse(body).expect("PostgreSQL returned a JSON object") }
+fn read_doc(id: &str, body: &str, proof_edits: Option<i32>, user_text: Option<&str>) -> Doc {
+    Doc {
+        id: id.into(),
+        body: V::parse(body).expect("PostgreSQL returned a JSON object"),
+        proof_edits,
+        user_text: user_text.map(str::to_owned),
+    }
 }
 
 struct Store<'a> {
@@ -85,13 +92,19 @@ impl Store<'_> {
             return Ok(None);
         }
         let mut found = None;
-        sql::get(self.db, self.owner, kind, id, |row| found = Some(read_doc(row.id, row.body.0))).await?;
+        sql::get(self.db, self.owner, kind, id, |row| {
+            found = Some(read_doc(row.id, row.body.0, row.proof_edits, row.user_text))
+        })
+        .await?;
         Ok(found)
     }
 
     async fn list(&mut self, kind: &str) -> Result<Vec<Doc>> {
         let mut docs = Vec::new();
-        sql::list(self.db, self.owner, kind, 100, |row| docs.push(read_doc(row.id, row.body.0))).await?;
+        sql::list(self.db, self.owner, kind, 100, |row| {
+            docs.push(read_doc(row.id, row.body.0, row.proof_edits, row.user_text))
+        })
+        .await?;
         Ok(docs)
     }
 

@@ -22,14 +22,20 @@ fn lesson_lines(lessons: &[Doc], kind: &str) -> String {
     if lines.is_empty() { "- Nothing yet".into() } else { lines.join("\n") }
 }
 
-pub fn edited(target: &V) -> bool {
+pub fn edited(target: &V, proof_edits: Option<i32>) -> bool {
+    if let Some(edits) = proof_edits {
+        return edits != 0;
+    }
     let mine = target.get("mine");
     let draft = target.get("draft").string();
-    selected_edit(target).is_some()
+    selected_edit(target, None).is_some()
         || mine.array().unwrap_or(std::slice::from_ref(mine)).iter().filter_map(V::string).any(|s| Some(s) != draft)
 }
 
-fn selected_edit(target: &V) -> Option<&str> {
+fn selected_edit(target: &V, proof_edits: Option<i32>) -> Option<&str> {
+    if proof_edits.is_some_and(|edits| edits & 1 == 0) {
+        return None;
+    }
     target.get("reply").string().filter(|reply| Some(*reply) != target.get("draft").string())
 }
 
@@ -48,7 +54,7 @@ pub fn notes(target: &V) -> Vec<&str> {
 fn feedback(targets: &[Doc]) -> String {
     let mut lines = Vec::new();
     for t in targets {
-        let changed = selected_edit(&t.body);
+        let changed = selected_edit(&t.body, t.proof_edits);
         let notes = notes(&t.body).join(". ");
         if t.body.get("learned").truthy() || (changed.is_none() && notes.is_empty()) {
             continue;
@@ -58,7 +64,7 @@ fn feedback(targets: &[Doc]) -> String {
             line.push_str(&format!(
                 "\n  - Draft: {}\n  - Changed to: {}",
                 t.body.get("draft").as_json(),
-                V::from(changed).as_json()
+                V::from(t.user_text.as_deref().unwrap_or(changed)).as_json()
             ));
         }
         lines.push(line);
