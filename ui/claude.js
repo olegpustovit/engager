@@ -251,7 +251,8 @@ async function apiFetch(url, opts = {}, { isAi = false, raw = false } = {}) {
     throw makeErr(isAi ? 'unreachable' : 'unavailable', 'Cannot reach Engager.');
   }
   if (!res.ok) {
-    const body = await parseErrorBody(res);
+    const message = res.headers.get('upload-message');
+    const body = opts.method === 'HEAD' && message ? { message } : await parseErrorBody(res);
     throw mapHttpError(res.status, body, isAi);
   }
   if (raw) return res;
@@ -617,23 +618,47 @@ const dbApi = {
 
 const MEDIA_PART_BYTES = 32 * 1024 * 1024;
 
-async function uploadParts(file, progress) {
-  const link = await apiFetch('/api/files/upload', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: file.name, type: file.type, size: file.size }),
+const MEDIA_RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000, 30000];
+
+function waitForUploadRetry(ms) {
+  return new Promise(resolve => {
+    const ready = () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', ready);
+      resolve();
+    };
+    const timer = setTimeout(ready, ms);
+    window.addEventListener('online', ready);
   });
+}
+
+async function uploadParts(file, progress) {
+  let link, offset = 0, best = 0, step = 0, deadline = 0, resume = false, lastError;
   const fetchPart = opts => apiFetch(link.url, { credentials: 'omit', ...opts }, { raw: true });
   const offsetOf = r => {
     const offset = r.headers.get('upload-offset');
     if (!/^\d+$/.test(offset ?? '') || Number(offset) > file.size) throw makeErr('file', 'Invalid upload offset.');
     return Number(offset);
   };
-  let offset = 0, failures = 0, resume = false;
+  const advance = next => {
+    offset = next;
+    if (offset > best) {
+      best = offset;
+      deadline = 0;
+      step = 0;
+    }
+    progress?.(Math.round(100 * offset / file.size));
+  };
   progress?.(0);
   while (offset < file.size) {
+    if (deadline && performance.now() >= deadline) throw lastError;
     try {
+      link ??= await apiFetch('/api/files/upload', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: file.name, type: file.type, size: file.size }),
+      });
       if (resume) {
-        offset = offsetOf(await fetchPart({ method: 'HEAD', headers: { 'Tus-Resumable': link.headers['Tus-Resumable'] } }));
+        advance(offsetOf(await fetchPart({ method: 'HEAD', headers: { 'Tus-Resumable': link.headers['Tus-Resumable'] } })));
         if (offset === file.size) break;
       }
       const end = Math.min(file.size, offset + link.partBytes);
@@ -641,14 +666,18 @@ async function uploadParts(file, progress) {
         method: link.method, headers: { ...link.headers, 'Upload-Offset': String(offset) }, body: file.slice(offset, end),
       }));
       if (next !== end) throw makeErr('file', 'The upload did not advance as expected.');
-      offset = next;
-      failures = 0;
+      advance(next);
       resume = false;
-      progress?.(Math.round(100 * offset / file.size));
     } catch (e) {
-      if ((!['unavailable', 'file'].includes(e?.code) && ![409, 423, 429].includes(e?.status) && !(e?.status >= 500)) || ++failures >= 4) throw e;
-      resume = true;
-      await new Promise(resolve => setTimeout(resolve, 200 * failures));
+      const status = e?.status;
+      if (!(!status && e?.code === 'unavailable') && !(status === 409 && e?.code === 'upload_offset') && ![408, 423, 429].includes(status) && !(status >= 500 && status < 600)) throw e;
+      const now = performance.now();
+      deadline ||= now + 120000;
+      lastError = e;
+      resume = !!link;
+      const delay = MEDIA_RETRY_DELAYS[Math.min(step++, MEDIA_RETRY_DELAYS.length - 1)];
+      if (now >= deadline) throw e;
+      await waitForUploadRetry(Math.min(delay, deadline - now));
     }
   }
   return { id: link.fileId, contentType: link.contentType || file.type, sizeBytes: file.size };
