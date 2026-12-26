@@ -18,7 +18,7 @@
 .paper.s3{--rs:23px;--rl:1.42}.paper.s2{--rs:21px;--rl:1.45}.paper:is(.s1,.s0){--rs:19px;--rl:1.5}
 #reply,#chg{font-size:var(--rs,19px);line-height:var(--rl,1.5)}
 /* words are never cut or faded through: what is left of a line at an edge waits until all of it fits */
-#reply,#chg,#post,#marks,.mir{-webkit-mask:linear-gradient(transparent var(--ct,0px),#000 var(--ct,0px),#000 calc(100% - var(--cut,0px)),transparent calc(100% - var(--cut,0px)));mask:linear-gradient(transparent var(--ct,0px),#000 var(--ct,0px),#000 calc(100% - var(--cut,0px)),transparent calc(100% - var(--cut,0px)))}
+#reply,#chg,#post,#marks,#dcv,.mir{-webkit-mask:linear-gradient(transparent var(--ct,0px),#000 var(--ct,0px),#000 calc(100% - var(--cut,0px)),transparent calc(100% - var(--cut,0px)));mask:linear-gradient(transparent var(--ct,0px),#000 var(--ct,0px),#000 calc(100% - var(--cut,0px)),transparent calc(100% - var(--cut,0px)))}
 .post,.sum{text-wrap:pretty}
 /* ---------- Drafts: the same card, wider, in the middle of the window */
 .write .sheet:focus-within{box-shadow:0 0 0 1px var(--edge),0 28px 70px -30px color-mix(in srgb,var(--dot) 45%,transparent)}

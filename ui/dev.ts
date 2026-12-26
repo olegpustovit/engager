@@ -448,7 +448,7 @@ function serveStatic(pathname: string): Response {
     !pathname.endsWith("/") &&
     (serveDist
       ? pathname.startsWith("/assets/")
-      : /^\/(app\.css|layout\.css|proof\.css|real\.css|claude\.js|bloom\.js|motion\.js|data\.js|app\.js|drafts\.js|ai\.js|proof\.js|start\.js|fonts\/[^/]+\.woff2)$/.test(pathname))
+      : /^\/(app\.css|layout\.css|proof\.css|learn\.css|real\.css|claude\.js|bloom\.js|motion\.js|data\.js|app\.js|drafts\.js|learn\.js|ai\.js|proof\.js|start\.js|fonts\/[^/]+\.woff2)$/.test(pathname))
   ) {
     const ext = extname(target);
     const bytes = readFileSync(target);

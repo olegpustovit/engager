@@ -6,7 +6,7 @@ const Proof=(()=>{
  const kindLabel=k=>KIND[k]||k;
  const nextAt=prev=>{const now=Date.now(),p=prev?Date.parse(prev):NaN;return new Date(Number.isFinite(p)&&p>=now?p+1:now).toISOString()};
  const here=()=>{if(S.view==='replies'&&!S.fin&&$('.talk')&&sel()){const t=sel();return{k:'targets/'+S.sel,doc:t,plat:t.plat,el:$('#reply'),box:$('.talk .sheet'),open:st(t)==='todo'&&!R.lost&&(!R.view||R.view==='cmp'),cmp:R.view==='cmp'}}
-  if(S.view==='drafts'&&$('.write')){const d=draft();return{k:'drafts/'+(D.id||''),doc:d,plat:d?.plat||D.plat,el:$('#post'),box:$('.write .sheet'),open:!D.run&&!(d?.was&&!D.hold)}}return null};
+  if(S.view==='drafts'&&$('.write')){const d=draft();return{k:'drafts/'+(D.id||''),doc:d,plat:d?.plat||D.plat,el:$('#post'),box:$('.write .sheet'),open:!D.run&&!D.view&&!(d?.was&&!D.hold)}}return null};
  const text=(k,d=local(k))=>!d?'':k[0]==='t'?words(d):d.text||'';
  const fixes=(k,d=local(k))=>{const s=text(k,d);return(d?.proof?.fixes||[]).filter(f=>s.startsWith(f.now,f.at))};
  const on=()=>{const h=here();return!!h&&h.open&&!h.cmp&&fixes(h.k).length>0};

@@ -11,7 +11,8 @@ const protoDir = path.join(REPO_DIR, 'prototype', 'app');
 const shotDir = process.env.PARITY_DIR || '/tmp/engager-parity';
 fs.mkdirSync(shotDir, { recursive: true });
 
-const { ops } = loadFixture();
+const { ops, DAY } = loadFixture();
+const learnSeed = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'prototype/test/drafts.json'), 'utf8').replaceAll('$DAY', DAY));
 
 const draftSeed = [
   {
@@ -134,6 +135,10 @@ const VIEWS = [
   { name: 'drafts', hash: '#drafts', wait: '.write, #dl' },
   { name: 'posts', hash: '#posts', wait: '.page #plist' },
   { name: 'guide', hash: '#guide', wait: '.page .line' },
+  // the AI's version of a post, what is different, and why it was changed
+  { name: 'learn-ai', hash: '#drafts', wait: '.write', id: 'n2', press: '#dver [data-v=ai]' },
+  { name: 'learn-changes', hash: '#drafts', wait: '.write', id: 'n2', press: '#dcmp' },
+  { name: 'learn-why', hash: '#drafts', wait: '.write', id: 'n2', press: '#dwhy' },
 ];
 const THEMES = [{ name: 'light', dark: false }, { name: 'dark', dark: true }];
 const SIZES = [
@@ -151,7 +156,7 @@ const summary = [];
 const failures = [];
 
 try {
-  await h.reset({ useSeed: false, ops: [...ops, ...draftSeed], ai: AI });
+  await h.reset({ useSeed: false, ops: [...ops, ...draftSeed, ...learnSeed], ai: AI });
 
   for (const size of SIZES) {
     for (const theme of THEMES) {
@@ -163,7 +168,7 @@ try {
       });
       await pCtx.route(/fonts\.gstatic\.com.*5TRA\.woff2/, (r) => r.fulfill({ contentType: 'font/woff2', body: latinWoff2 }));
       await pCtx.route(/fonts\.gstatic\.com.*6zRAW_0\.woff2/, (r) => r.fulfill({ contentType: 'font/woff2', body: extWoff2 }));
-      await pCtx.addInitScript(protoMock, [...ops, ...draftSeed]);
+      await pCtx.addInitScript(protoMock, [...ops, ...draftSeed, ...learnSeed]);
 
       // Open new page context
       const nCtx = await h.browser.newContext({
@@ -192,6 +197,14 @@ try {
         await nPage.waitForSelector(view.wait, { timeout: 10000 });
         await nPage.evaluate(() => document.fonts.ready);
         await w(nPage, 250);
+
+        if (view.press) {
+          for (const x of [pPage, nPage]) {
+            await x.evaluate((id) => { pick(id); document.activeElement.blur() }, view.id);
+            await x.evaluate((q) => document.querySelector(q).click(), view.press);
+            await w(x, 250);
+          }
+        }
 
         // Make sure Mona Sans actually loaded on the new page
         const fontLoaded = await nPage.evaluate(() => [...document.fonts].some((f) => f.family.includes('Mona Sans') && f.status === 'loaded'));

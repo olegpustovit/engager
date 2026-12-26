@@ -1,0 +1,102 @@
+[
+ {
+  "path": "drafts/n1",
+  "body": {
+   "plat": "linkedin",
+   "status": "draft",
+   "media": [],
+   "by": "Claude Code",
+   "edited": false,
+   "note": "From your notes about the meeting month. Please check the 61 hours.",
+   "was": null,
+   "proof": null,
+   "text": "In today’s fast-moving world, meetings are one of the biggest challenges that growing teams face.\n\nAt Fernhill we make a booking tool for small music schools. There are fourteen of us. In September we counted how much time we spent in planned meetings: 61 hours a week. That is more than one and a half people doing nothing but talking.\n\nSo we ran an experiment. For one month, every meeting had to start with a written page, sent the day before. No page, no meeting. It sounds simple, but it was a real game changer for the whole organisation.\n\nHere is what happened:\n\n- 23 of 38 weekly meetings were never held again, because writing the page answered the question\n- The meetings that stayed became shorter, from 48 minutes to 26 on average\n- Two people told us they finally understood why we were building the invoice export\n- Our support team started to send pages too, although nobody had asked them to\n\nThe hardest part was not the writing. It was the first week, when three people came to a call without a page and we sent everybody back to work. It felt rude. It also worked, because nobody forgot the page again.\n\nThere were costs. New colleagues find it harder to speak up in writing than in a room, so we kept one open hour on Thursdays where nothing has to be prepared. And some decisions now take a day longer than before.\n\nAfter a month we asked everyone if they wanted to go back. Thirteen said no, and one said only for birthdays.\n\nIf your team wants to unlock its true potential, start with a page. What is the one meeting you would cancel tomorrow?",
+   "ai": {
+    "text": "In today’s fast-moving world, meetings are one of the biggest challenges that growing teams face.\n\nAt Fernhill we make a booking tool for small music schools. There are fourteen of us. In September we counted how much time we spent in planned meetings: 61 hours a week. That is more than one and a half people doing nothing but talking.\n\nSo we ran an experiment. For one month, every meeting had to start with a written page, sent the day before. No page, no meeting. It sounds simple, but it was a real game changer for the whole organisation.\n\nHere is what happened:\n\n- 23 of 38 weekly meetings were never held again, because writing the page answered the question\n- The meetings that stayed became shorter, from 48 minutes to 26 on average\n- Two people told us they finally understood why we were building the invoice export\n- Our support team started to send pages too, although nobody had asked them to\n\nThe hardest part was not the writing. It was the first week, when three people came to a call without a page and we sent everybody back to work. It felt rude. It also worked, because nobody forgot the page again.\n\nThere were costs. New colleagues find it harder to speak up in writing than in a room, so we kept one open hour on Thursdays where nothing has to be prepared. And some decisions now take a day longer than before.\n\nAfter a month we asked everyone if they wanted to go back. Thirteen said no, and one said only for birthdays.\n\nIf your team wants to unlock its true potential, start with a page. What is the one meeting you would cancel tomorrow?",
+    "by": "Claude Code",
+    "at": "$DAYT09:20:00Z"
+   },
+   "created": "$DAYT09:20:00Z",
+   "updated": "$DAYT09:20:00Z"
+  }
+ },
+ {
+  "path": "drafts/n2",
+  "body": {
+   "plat": "linkedin",
+   "status": "draft",
+   "media": [],
+   "by": "Claude Code",
+   "edited": true,
+   "note": "From your notes about the meeting month.",
+   "was": null,
+   "proof": null,
+   "text": "We spent 61 hours a week in meetings. There are fourteen of us.\n\nAt Fernhill we make a booking tool for small music schools. That is more than one and a half people doing nothing but talking.\n\nSo we tried something for a month. Every meeting had to start with a written page, sent the day before. No page, no meeting.\n\nHere is what happened:\n\n- 23 of 38 weekly meetings were never held again, because writing the page answered the question\n- The meetings that stayed went from 48 minutes to 26 on average\n- Our support team started to send pages too, although nobody had asked them to\n\nThe hardest part was not the writing. It was the first week, when three people came to a call without a page and I sent everybody back to work. It felt rude. It also worked, because nobody forgot the page again.\n\nThere were costs. New colleagues find it harder to speak up in writing than in a room, so we kept one open hour on Thursdays where nothing has to be prepared. And some decisions now take a day longer than before.\n\nAfter a month we asked everyone if they wanted to go back. Thirteen said no, and one said only for birthdays.\n\nWhich meeting would you cancel first?",
+   "ai": {
+    "text": "In today’s fast-moving world, meetings are one of the biggest challenges that growing teams face.\n\nAt Fernhill we make a booking tool for small music schools. There are fourteen of us. In September we counted how much time we spent in planned meetings: 61 hours a week. That is more than one and a half people doing nothing but talking.\n\nSo we ran an experiment. For one month, every meeting had to start with a written page, sent the day before. No page, no meeting. It sounds simple, but it was a real game changer for the whole organisation.\n\nHere is what happened:\n\n- 23 of 38 weekly meetings were never held again, because writing the page answered the question\n- The meetings that stayed became shorter, from 48 minutes to 26 on average\n- Two people told us they finally understood why we were building the invoice export\n- Our support team started to send pages too, although nobody had asked them to\n\nThe hardest part was not the writing. It was the first week, when three people came to a call without a page and we sent everybody back to work. It felt rude. It also worked, because nobody forgot the page again.\n\nThere were costs. New colleagues find it harder to speak up in writing than in a room, so we kept one open hour on Thursdays where nothing has to be prepared. And some decisions now take a day longer than before.\n\nAfter a month we asked everyone if they wanted to go back. Thirteen said no, and one said only for birthdays.\n\nIf your team wants to unlock its true potential, start with a page. What is the one meeting you would cancel tomorrow?",
+    "by": "Claude Code",
+    "at": "$DAYT08:20:00Z"
+   },
+   "created": "$DAYT08:20:00Z",
+   "updated": "$DAYT08:50:00Z"
+  }
+ },
+ {
+  "path": "drafts/n3",
+  "body": {
+   "plat": "x",
+   "status": "draft",
+   "media": [],
+   "by": "Claude Code",
+   "edited": false,
+   "note": "From your notes about support.",
+   "was": null,
+   "proof": null,
+   "text": "Ask your support team which button gets the most questions. Then try a week without the button.",
+   "ai": {
+    "text": "Ask your support team which button gets the most questions. Then try a week without the button.",
+    "by": "Claude Code",
+    "at": "$DAYT07:30:00Z"
+   },
+   "created": "$DAYT07:30:00Z",
+   "updated": "$DAYT07:30:00Z"
+  }
+ },
+ {
+  "path": "drafts/n4",
+  "body": {
+   "plat": "linkedin",
+   "status": "draft",
+   "media": [],
+   "by": "Claude Code",
+   "edited": false,
+   "note": "",
+   "was": null,
+   "proof": null,
+   "text": "A small team does not need a big plan. It needs a short list, and somebody who crosses things off it.\n\nWe keep ours on paper, next to the kettle. It has never had more than nine lines.",
+   "ai": {
+    "text": "A small team does not need a big plan. It needs a short list, and somebody who crosses things off it.\n\nWe keep ours on paper, next to the kettle. It has never had more than nine lines.",
+    "by": "Claude Code",
+    "at": "$DAYT07:10:00Z"
+   },
+   "created": "$DAYT07:10:00Z",
+   "updated": "$DAYT07:10:00Z"
+  }
+ },
+ {
+  "path": "drafts/n5",
+  "body": {
+   "plat": "linkedin",
+   "status": "draft",
+   "media": [],
+   "by": "me",
+   "edited": true,
+   "note": "",
+   "was": null,
+   "proof": null,
+   "text": "Things I wrote down this week:\n\nThe best bug report we got had one sentence and a photo of the screen.",
+   "created": "$DAYT06:10:00Z",
+   "updated": "$DAYT06:10:00Z"
+  }
+ }
+]

@@ -115,11 +115,11 @@ try {
 
   // 5. Delete and let toast expire -> pressing u does not bring it back
   await p.click('[data-a=ddel]');
-  await w(p, 7600);
+  await w(p, 9600);
   await p.evaluate(() => document.activeElement.blur());
   await p.keyboard.press('u');
   await w(p, 300);
-  assert(!(await h.state()).docs['drafts/a1'], 'drafts/a1 should stay deleted after toast expires');
+  assert((await h.state()).docs['drafts/a1'].dropped, 'drafts/a1 should stay deleted after toast expires');
   console.log('d2 3 ok');
 
   // 6. Narrow viewport post + Posts live update while .nolink input focused

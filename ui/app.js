@@ -69,7 +69,7 @@ const press=(root,v)=>$$('button',root).forEach(b=>b.setAttribute('aria-pressed'
 /* the post fades where there is more, and is clean where it ends */
 const edge=e=>{const a=e.scrollTop,h=e.clientHeight,end=a>=e.scrollHeight-h-4;e.classList.toggle('at-top',a<4);e.classList.toggle('at-end',end);if(e.matches('.read'))return;
  /* only whole lines are shown: how much of a cut line stands at the top and at the bottom */
- const c=getComputedStyle(e),l=parseFloat(c.lineHeight)||30,p=parseFloat(c.paddingTop);let t=0,b=0;if(e.matches('#chg,#marks')){const o=e.getBoundingClientRect().top,r=document.createRange();r.selectNodeContents(e);for(const q of r.getClientRects()){const y=q.top-o,z=q.bottom-o;if(y<-2&&z>2)t=Math.max(t,z);if(y<h-2&&z>h+2)b=Math.max(b,h-y)}}else{const x=a-p,y=(a+h-p)%l;if(x>2&&x%l>2)t=l-x%l;if(!end&&y<l-2)b=y}
+ const c=getComputedStyle(e),l=parseFloat(c.lineHeight)||30,p=parseFloat(c.paddingTop);let t=0,b=0;if(e.matches('#chg,#marks,#dcv')){const o=e.getBoundingClientRect().top,r=document.createRange();r.selectNodeContents(e);for(const q of r.getClientRects()){const y=q.top-o,z=q.bottom-o;/* a paragraph is not a line */if(z-y>l*1.5)continue;if(y<-2&&z>2)t=Math.max(t,z);if(y<h-2&&z>h+2)b=Math.max(b,h-y)}}else{const x=a-p,y=(a+h-p)%l;if(x>2&&x%l>2)t=l-x%l;if(!end&&y<l-2)b=y}
  for(const x of[e,e.matches('#reply,#post')&&$('#mir')])if(x){x.style.setProperty('--ct',t+'px');x.style.setProperty('--cut',b+'px')}},edges=()=>$$('.read,#reply,#chg',stage).forEach(edge);
 /* fills the left side; keeps the place when an agent adds something while it is being read */
 function them(live){const t=sel(),text=(t.text||'').trim(),g=gist(t),both=!!(text&&g),box=$('.read'),P=$('.post',box),M=$('.sum',box),y=box.scrollTop,h=$('.who h2'),mt=$('.meta'),o=$('#open');
@@ -127,7 +127,7 @@ const SHORT={'Not true about me':'Not true','Pointless question':'Bad question'}
 const fbHTML=(t,k=st(t)==='skipped'?'post':'reply',fb=t.fb||{})=>{const q=k==='post'?'Why did you skip this one?':'What was wrong with the AI’s version?';return'<p id="fbq"><span>'+q+'</span><span class="ok" role="status"></span></p><div class="chips" role="group" aria-label="'+q+'">'+WHY[k].map(w=>chip('fb',k,fb[k],w)).join('')+(k==='reply'?'<button data-a="say" aria-expanded="'+!!fb.note+'">Other</button>':'')+'</div>'+(k==='reply'?'<textarea id="note" data-i="note" rows="1" aria-label="In your own words" placeholder="In your own words">'+esc(fb.note||'')+'</textarea>':'')};
 /* the question turns into a receipt once a reason is really saved */
 function receipt(now){const q=$('#fbq'),t=sel(),fb=t?.fb,k=st(t||{})==='skipped'?'post':'reply',has=!!(fb?.[k]?.length||k==='reply'&&fb?.note?.trim()),p='targets/'+S.sel;if(!q)return;const on=has&&(q.classList.contains('ok')||now||!pend.has(p)&&!busy.has(p));if(on)$('.ok',q).textContent=t.learned?'Your agent has read this':'Your agent reads this before its next replies';if(q.classList.contains('ok')!==on){q.classList.toggle('ok',on);wash(q)}}
-const saved=path=>{if(S.view==='replies'&&path==='targets/'+S.sel)receipt(true)};
+const saved=path=>{if(S.view==='replies'&&path==='targets/'+S.sel)receipt(true);if(S.view==='drafts'&&path==='drafts/'+D.id)dtold(true)};
 /* opens under the text after the first real change; it never takes the caret and asks for nothing */
 function ask(on){if(R.ask===on)return;R.ask=on;asked();if(on)move($('#ask'),[{opacity:0,transform:'translateX(10px)'},{opacity:1,transform:'none'}],260)}
 /* a single line until somebody wants it: the button names the reasons that were given. While the reply is being written its text has the room. */
@@ -178,7 +178,7 @@ function mark(to){const id=S.sel,t=sel();if(!t||st(t)===to)return;if(to!=='todo'
 /* skipping happens at once; the reason can follow, here or later in the skipped post */
 function skipped(id){const t=T.get(id);toast(' skipped.',true,null,t.name,'why','<em>Why?</em><div class="chips" role="group" aria-label="Why skip?">'+WHY.post.map(w=>chip('why',id,t.fb?.post,w)).join('')+'</div>')}
 /* on Replies a message gets a line of its own under the post, so it never covers anything; elsewhere it floats */
-let tt,extra=null;function toast(m,u=true,x=null,name='',k='',more=''){extra=x?.[1];const s=$('#slot'),e=s?s.firstElementChild:$('#toast'),was=!s&&!e.hidden;if(!u)undo=null;e.innerHTML='<span>'+(name?'<b>'+esc(name)+'</b>':'')+esc(m)+'</span>'+more+(u?'<button data-a="undo">Undo</button>':'')+(x?'<button data-a="extra">'+esc(x[0])+'</button>':'');clearTimeout(tt);tt=setTimeout(fade,k==='why'?9000:7000);if(s){s.dataset.k=k;s.classList.add('on');return}e.hidden=false;if(!was)move(e,[{transform:'translateY(-90px)'},{transform:'none'}],560,{easing:EASE.pop})}
+let tt,extra=null;function toast(m,u=true,x=null,name='',k='',more=''){extra=x?.[1];const s=S.view==='drafts'&&(k!=='why'||small())?null:$('#slot'),e=s?s.firstElementChild:$('#toast'),was=!s&&!e.hidden;if(!u)undo=null;e.innerHTML='<span>'+(name?'<b>'+esc(name)+'</b>':'')+esc(m)+'</span>'+more+(u?'<button data-a="undo">Undo</button>':'')+(x?'<button data-a="extra">'+esc(x[0])+'</button>':'');clearTimeout(tt);tt=setTimeout(fade,k==='why'?9000:7000);if(s){s.dataset.k=k;s.classList.add('on');return}$('#slot')?.classList.remove('on');e.className=k==='why'?'why':'';e.hidden=false;if(!was)move(e,[{transform:'translateY(-90px)'},{transform:'none'}],560,{easing:EASE.pop})}
 const fade=()=>{if($('#slot:is(:hover,:focus-within),#toast:is(:hover,:focus-within)')){tt=setTimeout(fade,2000);return}hush()};
 function hush(){undo=null;clearTimeout(tt);$('#slot')?.classList.remove('on');const e=$('#toast');if(e.hidden)return;const a=move(e,[{transform:'none'},{transform:'translateY(-90px)'}],220,{easing:EASE.in});a.onfinish=()=>e.hidden=true}
 
@@ -190,7 +190,7 @@ const area=(k,l,ph='')=>'<div class="f"><label for="g-'+k+'">'+l+'</label>'+chg(
 const NAME={topics:'Topics',skip:'Leave out',facts:'True things about me'},itemHTML=(k,v)=>'<textarea rows="1" data-i="item" aria-label="'+NAME[k]+'" placeholder="Add one more">'+esc(v)+'</textarea>';
 const items=k=>'<div class="f"><h3>'+NAME[k]+'</h3>'+chg(k)+'<div class="li" data-k="'+k+'">'+[...(G[k]||'').split('\n').filter(x=>x.trim()),''].map(v=>itemHTML(k,v)).join('')+'</div></div>';
 const lessons=k=>[...L.entries()].filter(([,l])=>l.kind===k).sort((a,b)=>(a[1].at||'').localeCompare(b[1].at||'')||a[0].localeCompare(b[0])).map(([id,l])=>'<div class="les'+(l.on?'':' off')+'"><div><textarea rows="1" data-i="lesson" data-id="'+esc(id)+'" aria-label="Lesson" placeholder="What should the agent do differently?">'+esc(l.text)+'</textarea>'+(l.why?'<p>'+esc(l.why)+'</p>':'')+'</div><button class="sw" role="switch" aria-checked="'+!!l.on+'" aria-label="Use this lesson" data-a="lon" data-v="'+esc(id)+'"></button></div>').join('')+'<button class="t" data-a="ladd" data-v="'+k+'">Add a lesson</button>';
-function heard(){const u=unread();return u.length?'<section class="heard"><h2>Waiting for the agent to learn</h2><ul>'+u.map(({id,t})=>'<li><b>'+esc(t.name)+'</b><div>'+esc([...(t.fb?.post||[]),...(t.fb?.reply||[])].join(', '))+(t.fb?.note?'<p>'+esc(t.fb.note)+'</p>':'')+(edited(t)?'<p class="mut">'+diff(t.draft,unfix(t.reply,t.proof?.fixes))+'</p>':'')+'</div><button class="t" data-a="goto" data-v="'+esc(id)+'">Open</button></li>').join('')+'</ul></section>':''}
+function heard(){const u=unread(),v=unreadPosts();return u.length+v.length?'<section class="heard"><h2>Waiting for the agent to learn</h2><ul>'+u.map(({id,t})=>'<li><b>'+esc(t.name)+'</b><div>'+esc([...(t.fb?.post||[]),...(t.fb?.reply||[])].join(', '))+(t.fb?.note?'<p>'+esc(t.fb.note)+'</p>':'')+(edited(t)?'<p class="mut">'+diff(t.draft,unfix(t.reply,t.proof?.fixes))+'</p>':'')+'</div><button class="t" data-a="goto" data-v="'+esc(id)+'">Open</button></li>').join('')+v.map(({id,d})=>'<li><b>'+esc(headOf(d))+'</b><div>'+esc([...(d.fb?.post||[])].join(', ')||(d.fb?.note?.trim()?'':'You rewrote this post'))+(d.fb?.note?'<p>'+esc(d.fb.note)+'</p>':'')+(d.dropped?'<p class="mut">You deleted it</p>':'')+'</div>'+(d.status==='posted'?'':'<button class="t" data-a="gopost" data-v="'+esc(id)+'">'+(d.dropped?'Bring back':'Open')+'</button>')+'</li>').join('')+'</ul></section>':''}
 const C={list:null,removing:new Set(),imp:''};
 function connInner(){const me=window.engager?.me?.();if(!me)return'';const mcp=location.origin+'/mcp',cmd='claude mcp add --transport http engager '+mcp;
  const shown=C.list===null?null:C.list.filter(a=>!C.removing.has(a.id));
@@ -241,7 +241,7 @@ function show(v){if(v===S.view)return;const d=ORDER.indexOf(v)>ORDER.indexOf(S.v
 function change(c,ids){const a=document.activeElement,typing=a&&/^(TEXTAREA|INPUT)$/.test(a.tagName)&&stage.contains(a);
  if(c==='targets'){tint();count();if(S.view==='replies'){if(S.fin){if(left(last())){S.fin=false;S.finDay=null;S.sel=null;render()}else drawQueue()}else{if(!sel()&&!lose()){fresh();S.sel=nextTodo(last());S.sel?talk():finale(last())}else if(ids.has(S.sel)&&T.has(S.sel)){R.lost=null;live()}drawQueue()}}}
  if(c==='drafts')draftsChanged(ids,typing);
- if(S.view==='guide'&&!typing&&(c==='guide'||c==='lessons'||c==='targets'))guideAgain();
+ if(S.view==='guide'&&!typing&&(c==='guide'||c==='lessons'||c==='targets'||c==='drafts'))guideAgain();
  if(S.view==='posts'&&c==='posts'){$('#sea').innerHTML=sea();if(!typing)$('#plist').innerHTML=postList();ring(S.row)}}
 
 /* ---------- doing things */
@@ -271,6 +271,7 @@ const act={
  gundo(b){const k=b.dataset.v,c=G.log[k],v=G[k];setG(k,c.was,0);guideAgain();undo=()=>{save('guide/main',{[k]:v,log:{[k]:c}});if(S.view==='guide')guideAgain()};toast('Changed back')},
  lon(b){const l=L.get(b.dataset.v);save('lessons/'+b.dataset.v,{on:!l.on});b.setAttribute('aria-checked',!!l.on);b.closest('.les').classList.toggle('off',!l.on)},
  ladd(b){const k=b.dataset.v,id='h'+Date.now().toString(36);create('lessons/'+id,{kind:k,text:'',why:'',on:true,by:'me',at:new Date().toISOString()});$('#les-'+k).innerHTML=lessons(k);const t=$('[data-id="'+id+'"]');t.focus();move(t.closest('.les'),[{transform:'translateY(16px)',opacity:0},{transform:'none',opacity:1}],420)},
+ gopost(b){const id=b.dataset.v;if(N.get(id)?.dropped)edit(id,{dropped:null});back(id)},
  goto(b){S.view='replies';S.sel=b.dataset.v;render(-1);current()},
  kind(b){S.kind=b.dataset.v;S.row=null;S.more=30;posts()},site(b){const k=b.dataset.v;S.on[k]=!S.on[k];if(!S.on.x&&!S.on.linkedin)S.on[k==='x'?'linkedin':'x']=true;S.row=null;posts()},
  sort(b){S.sort=b.dataset.v;$('#plist').innerHTML=postList();$('[data-a=sort][data-v='+S.sort+']').focus()},row:b=>openRow(b.dataset.v),more(){S.more+=40;$('#plist').innerHTML=postList()},
@@ -288,7 +289,7 @@ const inp={
  item(e){const b=e.closest('.li'),k=b.dataset.k;if(e.value.includes('\n')){const v=e.value.split('\n').map(x=>x.trim());e.value=v[0];v.slice(1).reverse().forEach(x=>e.insertAdjacentHTML('afterend',itemHTML(k,x)));(e.nextElementSibling||e).focus()}$$('textarea',b).forEach(grow);if($$('textarea',b).at(-1).value.trim())b.insertAdjacentHTML('beforeend',itemHTML(k,''));setG(k,$$('textarea',b).map(x=>x.value.trim()).filter(Boolean).join('\n'))},
  gnum(e){const v=parseInt(e.value.replace(/\D/g,''),10);e.size=Math.max(1,e.value.length);if(Number.isFinite(v))setG(e.dataset.k,v)},
  lesson(e){grow(e);save('lessons/'+e.dataset.id,{text:e.value},700)}};
-document.addEventListener('scroll',e=>{tip();const x=e.target;if(x.matches?.('.read,#reply,#chg,#post,#marks')){edge(x);if(x.matches('.read')&&!R.sum&&S.sel)PLACE.set(S.sel,x.scrollTop)}},true);
+document.addEventListener('scroll',e=>{tip();const x=e.target;if(x.matches?.('.read,#reply,#chg,#post,#marks,#dcv')){edge(x);if(x.matches('.read')&&!R.sum&&S.sel)PLACE.set(S.sel,x.scrollTop)}},true);
 /* a press on a button keeps the caret in the text: closing a phone keyboard first would move the button away from the finger */
 document.addEventListener('mousedown',e=>{if(document.activeElement?.id==='reply'&&e.target.closest('.talk :is(button,a)'))e.preventDefault()});
 document.addEventListener('focusin',e=>{if(e.target.id==='reply'){tuck(false);if(R.open&&st(sel())==='todo'){R.open=false;asked()}}});

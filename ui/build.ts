@@ -26,7 +26,7 @@ for (const name of ["mona-sans-latin.woff2", "mona-sans-latin-ext.woff2"]) {
 }
 
 // 2. Concatenate CSS in load order, rewrite font URLs, minify via Bun.build, and hash into dist/assets/
-let cssRaw = ["app.css", "layout.css", "proof.css", "real.css"].map((f) => readText(f)).join("\n");
+let cssRaw = ["app.css", "layout.css", "proof.css", "learn.css", "real.css"].map((f) => readText(f)).join("\n");
 for (const [from, to] of Object.entries(fontMap)) {
   cssRaw = cssRaw.replaceAll(from, to);
 }
@@ -55,6 +55,7 @@ const jsOrder = [
   "data.js",
   "app.js",
   "drafts.js",
+  "learn.js",
   "ai.js",
   "proof.js",
   "start.js",
