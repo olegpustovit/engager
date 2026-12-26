@@ -18,6 +18,7 @@ r=await call('list_targets',{needs:'text',limit:200});assert(r.targets.length>11
 const d=D();d['targets/'+b].reply='Mine now';fs.writeFileSync(db,JSON.stringify(d));
 assert.deepEqual(await call('update_target',{id:b,text:full,summary:'New.'}),{updated:b});assert.equal(D()['targets/'+b].text,full);assert.equal(D()['targets/'+b].reply,'Mine now');
 assert.match((await call('update_target',{id:b,reply:'Other'})).error,/user edited the reply/);assert.match((await call('update_target',{id:b,text:'Half a post ...see more'})).error,/cut off/);assert.match((await call('update_target',{id:b})).error,/at least one field/);assert.match((await call('update_target',{id:'none',text:'x'})).error,/no target/);
+{const e=D();e['targets/'+a].mine='Set aside';fs.writeFileSync(db,JSON.stringify(e));assert.match((await call('update_target',{id:a,reply:'Other'})).error,/user edited the reply/);const t=(await call('get_target',{id:a})).target;assert.equal(t.edited_by_user,true)}
 const g=(await call('get_target',{id:b})).target;assert.equal(g.text,full);assert.equal(g.reply,'Mine now');
 const guide=(await call('get_guide',{skill:'find-engagement'})).guide;assert.match(guide,/word for word/);assert.match(guide,/needs "text"/);
 c.kill();fs.rmSync(dir,{recursive:true});console.log('mcp ok');
