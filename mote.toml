@@ -12,5 +12,6 @@ allocs_per_read = 1
 # Proofread adds about 44 KB: provider errors, a history that tells its fixes from the user's edits, and migration 0007.
 # The new layout, key step and marks add about 30 KB of compressed page.
 # Resumable uploads add a streaming file writer, signed links, MCP media tools and browser retry code (3214 KB measured).
-binary_kb = 3232
+# Learning from posts adds the comparison, reasons and dropped drafts for the page and agents (3258 KB measured).
+binary_kb = 3272
 rebuild_ms = 1000
