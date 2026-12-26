@@ -1,5 +1,5 @@
 // Records the README's animations and screenshots from the real page, with the invented people of the test fixture.
-// PLAYWRIGHT_DIR=... CHROMIUM_PATH=... bun ui/shots/record.mjs [proofread|replies|stills]    needs ffmpeg
+// PLAYWRIGHT_DIR=... CHROMIUM_PATH=... bun ui/shots/record.mjs [proofread|replies|stills]    needs ffmpeg and a fresh mote ui
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,7 +60,9 @@ async function record(name, p, play) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engager-shots-'));
   const cdp = await p.context().newCDPSession(p);
   const frames = [];
+  let open = true;
   cdp.on('Page.screencastFrame', (f) => {
+    if (!open) return;
     const file = path.join(dir, String(frames.length).padStart(5, '0') + '.png');
     fs.writeFileSync(file, Buffer.from(f.data, 'base64'));
     frames.push([file, f.metadata.timestamp]);
@@ -68,6 +70,7 @@ async function record(name, p, play) {
   });
   await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
   await play();
+  open = false;
   await cdp.send('Page.stopScreencast');
   const list = frames.map(([f, t], i) => `file '${f}'\nduration ${(i + 1 < frames.length ? Math.max(0.001, frames[i + 1][1] - t) : 0.05).toFixed(4)}`);
   fs.writeFileSync(path.join(dir, 'list'), list.join('\n') + `\nfile '${frames.at(-1)[0]}'\n`);

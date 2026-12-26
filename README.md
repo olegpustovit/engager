@@ -25,7 +25,7 @@ Every reply you post lights a petal of the flower. Every skip folds one.
 
 ## What is in it
 
-- **Proofread that shows its work.** Every corrected word is marked. Point at it to see what it was and why it changed, or take it back. It uses your own Anthropic, OpenAI or OpenRouter key, which is stored encrypted and never sent back to the browser.
+- **Proofread that shows its work.** Every corrected word is marked. Point at it to see what it was and why it changed, or take it back. It uses your own Groq, Anthropic, OpenAI or OpenRouter key, which is stored encrypted and never sent back to the browser.
 - **A guide that agents read.** Who to answer, what to leave out, how you sound. Agents load it live before each run and can improve it. You see every change and can undo it.
 - **Your words are safe.** What you type survives a reload and a lost connection. The AI's version and yours are both kept.
 - **Made for the keyboard.** Arrows to move, `Enter` to edit, `P` to proofread, `C` to copy, `D` when it is posted, `S` to skip.
