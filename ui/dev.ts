@@ -1,7 +1,9 @@
 // In-memory Engager contract server for development and tests.
 // Reads private seed data from prototype/seed/ops.json (outside git) when present.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
+import { open, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 
 const uiDir = resolve(import.meta.dir);
 const distDir = join(uiDir, "dist");
@@ -19,7 +21,18 @@ const BLOB_CSP = "sandbox; default-src 'none'";
 const KINDS = new Set(["targets", "lessons", "posts", "drafts", "guide"]);
 const ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const MAX_DOC_BYTES = 256 * 1024;
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_FILE_BYTES = 1024 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 95 * 1024 * 1024;
+const USER_FILE_BYTES = 10 * MAX_FILE_BYTES;
+const PART_BYTES = 32 * 1024 * 1024;
+const TUS = "1.0.0";
+let fileDir: string | undefined;
+function localFile(id: string) {
+  fileDir ??= mkdtempSync(join(tmpdir(), "engager-dev-"));
+  return join(fileDir, id);
+}
+process.on("exit", () => { if (fileDir) rmSync(fileDir, { recursive: true, force: true }); });
+process.once("SIGTERM", () => process.exit());
 const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 const MAX_AI_PROMPT_BYTES = 100 * 1024;
 
@@ -172,7 +185,8 @@ const baseSeed: Array<{ path: string; body: any }> = seedPath
   : [];
 
 type DocEntry = { body: any; rev: number };
-type FileEntry = { id: string; name: string; contentType: string; bytes: Uint8Array; created: string };
+type FileEntry = { name: string; contentType: string; size: number };
+type Upload = FileEntry & { id: string; offset: number; writing: boolean; expires: number; draft?: string };
 type ConnEntry = { id: string; name: string; created: string; lastUsed: string | null };
 
 interface State {
@@ -180,6 +194,7 @@ interface State {
   docs: Record<string, Map<string, DocEntry>>;
   gone: Map<string, number>; // "kind/id" -> rev
   files: Map<string, FileEntry>;
+  uploads: Map<string, Upload>;
   user: { name: string; email: string };
   ai: { provider: string; model: string; hint: string } | null;
   connections: ConnEntry[];
@@ -240,6 +255,8 @@ function resetState(opts: {
   ai?: { provider: string; model: string; hint: string } | null;
   connections?: ConnEntry[];
 } = {}) {
+  if (fileDir) rmSync(fileDir, { recursive: true, force: true });
+  fileDir = undefined;
   state = {
     rev: 1,
     docs: {
@@ -251,6 +268,7 @@ function resetState(opts: {
     },
     gone: new Map(),
     files: new Map(),
+    uploads: new Map(),
     user: opts.user ?? { name: "Dev User", email: "dev@engager.local" },
     ai: opts.ai !== undefined ? opts.ai : null,
     connections: opts.connections ?? [
@@ -467,10 +485,39 @@ function serveStatic(pathname: string): Response {
   });
 }
 
+function mediaUsage() {
+  let bytes = 0;
+  for (const file of state.files.values()) bytes += file.size;
+  for (const upload of state.uploads.values()) {
+    if (upload.offset > 0 && upload.offset < upload.size && upload.expires > Date.now()) bytes += upload.size;
+  }
+  return bytes;
+}
+
+async function appendMedia(req: Request, upload: Upload, limit: number) {
+  const file = await open(localFile(upload.id), "a");
+  try {
+    const reader = req.body?.getReader();
+    if (!reader) return;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      if (upload.offset + value.length > limit) throw new RangeError("File too large.");
+      let written = 0;
+      while (written < value.length) {
+        const result = await file.write(value, written, value.length - written);
+        written += result.bytesWritten;
+        upload.offset += result.bytesWritten;
+      }
+    }
+  } finally { await file.close(); }
+}
+
 const server = Bun.serve({
   hostname: host,
   port,
   idleTimeout: 255,
+  maxRequestBodySize: MAX_REQUEST_BYTES,
   async fetch(req) {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -479,6 +526,35 @@ const server = Bun.serve({
     // Health check (no auth)
     if (method === "GET" && path === "/healthz") {
       return new Response("ok", { status: 200, headers: { "content-type": "text/plain" } });
+    }
+
+    if (path === "/upload") {
+      const key = url.searchParams.get("t") || "";
+      const upload = state.uploads.get(key);
+      if (!upload || upload.expires < Date.now()) return errResp(403, "upload_link", "This upload link is invalid or expired.");
+      const headers = { "tus-resumable": TUS, "upload-offset": String(upload.offset), "cache-control": "no-store" };
+      if (method === "HEAD") return new Response(null, { headers: { ...headers, "upload-length": String(upload.size) } });
+      if (method !== "PATCH") return errResp(405, "method", "Use HEAD or PATCH.");
+      if (upload.offset === 0 && mediaUsage() + upload.size > USER_FILE_BYTES) return errResp(413, "file_quota", "Your files can use at most 10 GB.");
+      if (upload.writing) return errResp(423, "upload_busy", "Another request is writing this file.");
+      if (req.headers.get("upload-offset") !== String(upload.offset)) return errResp(409, "upload_offset", "Use HEAD to find where to resume.");
+      upload.writing = true;
+      try {
+        await appendMedia(req, upload, Math.min(upload.size, upload.offset + MAX_REQUEST_BYTES));
+      } catch (e) {
+        return errResp(e instanceof RangeError ? 413 : 400, "file", "The upload was incomplete.");
+      } finally { upload.writing = false; }
+      if (upload.offset === upload.size && !state.files.has(upload.id)) {
+        const draft = upload.draft ? state.docs.drafts.get(upload.draft) : null;
+        if (upload.draft && (!draft || draft.body.status === "posted")) return errResp(409, "draft", "That draft is unavailable.");
+        state.files.set(upload.id, upload);
+        if (draft) {
+          draft.body = { ...draft.body, media: [...(draft.body.media || []), { id: upload.id, name: upload.name, type: upload.contentType }], updated: new Date().toISOString() };
+          draft.rev = ++state.rev;
+          broadcastRev(state.rev);
+        }
+      }
+      return new Response(null, { status: 204, headers: { ...headers, "upload-offset": String(upload.offset) } });
     }
 
     // Test control endpoints (only when --test / ENGAGER_TEST=1)
@@ -782,28 +858,46 @@ const server = Bun.serve({
       return errResp(405, "method_not_allowed", "Method not allowed.");
     }
 
-    // POST /api/files
+    if (method === "POST" && path === "/api/files/upload") {
+      const body = await req.json().catch(() => null);
+      if (!body?.name || !/^(image\/|video\/|application\/pdf$)/.test(body.type) || !Number.isSafeInteger(body.size) || body.size < 1 || body.size > MAX_FILE_BYTES) {
+        return errResp(400, "file", "Choose an image, a video or a PDF of up to 1 GB.");
+      }
+      const id = crypto.randomUUID();
+      const token = crypto.randomUUID();
+      const expires = Date.now() + 24 * 60 * 60 * 1000;
+      state.uploads.set(token, { id, name: body.name, contentType: body.type, size: body.size, offset: 0, writing: false, expires, draft: body.draft });
+      return json({ fileId: id, url: "/upload?t=" + token, method: "PATCH", credentials: "omit", expiresAt: new Date(expires).toISOString(), partBytes: PART_BYTES, headers: { "Tus-Resumable": TUS, "Content-Type": "application/offset+octet-stream" } });
+    }
+
     if (method === "POST" && path === "/api/files") {
       const ctype = (req.headers.get("content-type") || "").split(";")[0].trim();
       if (!/^(image\/|video\/|application\/pdf$)/.test(ctype)) {
-        return errResp(400, "unsupported_type", "Only images, videos, and PDFs are allowed.");
-      }
-      const raw = new Uint8Array(await req.arrayBuffer());
-      if (raw.byteLength > MAX_FILE_BYTES) {
-        return errResp(413, "resource_exhausted", "File is over 20 MB.");
+        return errResp(415, "file_type", "Choose an image, a video or a PDF.");
       }
       const nameHdr = req.headers.get("x-file-name") || "file";
       let name = "file";
       try { name = decodeURIComponent(nameHdr); } catch { name = nameHdr; }
-      const id = "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      state.files.set(id, { id, name, contentType: ctype, bytes: raw, created: new Date().toISOString() });
-      return json({ id, contentType: ctype, sizeBytes: raw.byteLength });
+      const id = crypto.randomUUID();
+      const upload = { id, name, contentType: ctype, size: 0, offset: 0, writing: false, expires: 0 };
+      try { await appendMedia(req, upload, MAX_REQUEST_BYTES); }
+      catch {
+        await unlink(localFile(id)).catch(() => {});
+        return errResp(413, "file_size", "Upload files over 95 MB in parts.");
+      }
+      if (mediaUsage() + upload.offset > USER_FILE_BYTES) {
+        await unlink(localFile(id)).catch(() => {});
+        return errResp(413, "file_quota", "Your files can use at most 10 GB.");
+      }
+      state.files.set(id, { name, contentType: ctype, size: upload.offset });
+      return json({ id, contentType: ctype, sizeBytes: upload.offset });
     }
 
     // DELETE /api/files/{id}
     if (method === "DELETE" && path.startsWith("/api/files/")) {
       const id = decodeURIComponent(path.slice("/api/files/".length));
-      state.files.delete(id);
+      const used = [state.docs.drafts, state.docs.posts].some(docs => [...docs.values()].some(d => d.body.media?.some(m => m.id === id)));
+      if (!used && state.files.delete(id)) await unlink(localFile(id)).catch(() => {});
       return json({ ok: true });
     }
 
@@ -834,16 +928,17 @@ const server = Bun.serve({
         "content-security-policy": BLOB_CSP,
         "accept-ranges": "bytes",
       };
+      const bytes = Bun.file(localFile(id));
       const range = req.headers.get("range");
       if (range && range.startsWith("bytes=")) {
         const [aStr, bStr] = range.slice(6).split("-");
         const start = parseInt(aStr, 10) || 0;
-        const end = bStr ? Math.min(f.bytes.byteLength - 1, parseInt(bStr, 10)) : f.bytes.byteLength - 1;
-        const slice = f.bytes.slice(start, end + 1);
-        headers["content-range"] = `bytes ${start}-${end}/${f.bytes.byteLength}`;
+        const end = bStr ? Math.min(f.size - 1, parseInt(bStr, 10)) : f.size - 1;
+        const slice = bytes.slice(start, end + 1);
+        headers["content-range"] = `bytes ${start}-${end}/${f.size}`;
         return new Response(slice, { status: 206, headers });
       }
-      return new Response(f.bytes, { status: 200, headers });
+      return new Response(bytes, { status: 200, headers });
     }
 
     // PUT /api/ai/key, DELETE /api/ai/key, GET /api/ai/models

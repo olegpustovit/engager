@@ -57,6 +57,18 @@ try {
   await w(p, 500);
   assert((await h.state()).files.length >= 1, 'file should be uploaded to /api/files');
 
+  // A media-only agent update arrives through the open page's normal event stream.
+  const [activePath, active] = Object.entries(await DB()).find(([, v]) => v.by === 'me');
+  const agentMedia = { id: 'm-agent-photo', name: 'agent.png', type: 'image/png', by: 'Media Agent' };
+  await h.mutate({ path: activePath, op: 'patch', body: { media: [...active.media, agentMedia] } });
+  await p.waitForSelector('#media img[alt="agent.png"]');
+  await p.locator('#post').fill(text + ' Extra');
+  await w(p, 700);
+  assert.equal((await DB())[activePath].text, text + ' Extra');
+  await p.locator('#post').fill(text);
+  await w(p, 700);
+  assert.deepEqual((await DB())[activePath].media.at(-1), agentMedia);
+
   await h.ai({ delayMs: 250, mode: 'auto', status: 200 });
   await p.click('#pf [data-a=pfrun]');
   await w(p, 100);

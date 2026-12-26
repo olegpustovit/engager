@@ -7,6 +7,7 @@ const extra = process.argv.slice(2);
 const tests = [
   'd1.mjs',
   'd2.mjs',
+  'media.mjs',
   'replies.mjs',
   'trust.mjs',
   'finish.mjs',

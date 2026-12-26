@@ -9,27 +9,27 @@ type Sent = (&'static str, &'static [u8]);
 /// Path, content type, what a client that takes brotli gets, and what any other gets.
 static FILES: &[(&str, &str, Sent, Sent)] = &[
     (
-        "/assets/app.631e503c0a.js",
+        "/assets/app.b6bf61d138.js",
         "text/javascript",
         (
             "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.631e503c0a.js.br"),
+            include_bytes!("../web/assets/app.b6bf61d138.js.br"),
         ),
         (
             "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.631e503c0a.js.gz"),
+            include_bytes!("../web/assets/app.b6bf61d138.js.gz"),
         ),
     ),
     (
-        "/assets/app.7d85ccc19b.css",
+        "/assets/app.dea68cd9ed.css",
         "text/css",
         (
             "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.7d85ccc19b.css.br"),
+            include_bytes!("../web/assets/app.dea68cd9ed.css.br"),
         ),
         (
             "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.7d85ccc19b.css.gz"),
+            include_bytes!("../web/assets/app.dea68cd9ed.css.gz"),
         ),
     ),
     (

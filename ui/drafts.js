@@ -1,7 +1,7 @@
 'use strict';
 /* ---------- drafts: a list and one sheet to write on */
 const LIMIT={x:280,linkedin:3000},COMPOSE={x:'https://x.com/compose/post',linkedin:'https://www.linkedin.com/feed/?shareActive=true'};
-const D={id:null,plat:'linkedin',run:null,ask:false,copied:false,up:0};
+const D={id:null,plat:'linkedin',run:null,ask:false,copied:false,up:new Set()};
 let assets=null,sample=null,downloads=null;
 const draft=()=>N.get(D.id),now=()=>new Date().toISOString();
 const openDrafts=()=>[...N.entries()].filter(([,d])=>d.status!=='posted').sort((a,b)=>(b[1].created||'').localeCompare(a[1].created||'')||a[0].localeCompare(b[0]));
@@ -51,7 +51,7 @@ function sync(){if(!$('.write'))return;const d=draft(),pl=d?.plat||D.plat,t=d?.t
  $('#tools').innerHTML='<div>'+(D.run?'<span>Rewriting</span>'+b('dstop','Stop'):w?'<span>'+(w.kind==='proof'?k+(k===1?' fix':' fixes'):'Changed by '+(w.kind==='agent'?esc(agentName(w.by))+' '+esc(day(w.at.slice(0,10),{low:1,short:1})):'AI'))+'</span>'+b('dundo','Undo')+b('dseen','Edit')
   :(sample&&has?'<button class="t" data-a="dask" aria-label="Ask for a change" aria-expanded="'+D.ask+'"><span class="wl">Ask for a change</span><span class="ws">Change</span></button>':'')+(assets?'<button class="t" data-a="dfile" aria-label="Add media"><span class="wl">Add media</span><span class="ws">Media</span></button>':''))+'</div>'+(d?b('ddel','Delete'):'');
  $('#fask').classList.toggle('on',D.ask&&!D.run&&!w);
- $('#media').innerHTML=(d?.media||[]).map(x=>{const u=esc('/_blob/'+x.id),nm=esc(x.name||'File');return'<figure>'+(/^image\//.test(x.type)?'<img src="'+u+'" alt="'+nm+'">':/^video\//.test(x.type)?'<video src="'+u+'" muted playsinline preload="metadata" aria-label="'+nm+'"></video>':'<span>'+nm+'</span>')+'<button data-a="dunfile" data-v="'+esc(x.id)+'" aria-label="Remove '+nm+'"><svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button></figure>'}).join('')+'<figure class="wait" aria-label="Uploading"></figure>'.repeat(D.up);
+ $('#media').innerHTML=(d?.media||[]).map(x=>{const u=esc('/_blob/'+x.id),nm=esc(x.name||'File');return'<figure>'+(/^image\//.test(x.type)?'<img src="'+u+'" alt="'+nm+'">':/^video\//.test(x.type)?'<video src="'+u+'" muted playsinline preload="metadata" aria-label="'+nm+'"></video>':'<span>'+nm+'</span>')+'<button data-a="dunfile" data-v="'+esc(x.id)+'" aria-label="Remove '+nm+'"><svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button></figure>'}).join('')+[...D.up].map(u=>'<figure class="wait" aria-label="Uploading">'+(u.percent==null?'':'<figcaption>'+u.percent+'%</figcaption>')+'</figure>').join('');
  const c=D.copied,off=any?'':' aria-disabled="true"';
  $('#dacts').innerHTML='<a class="'+(c?'no did':'go')+'" id="dcopy" data-a="dcopy" href="'+COMPOSE[pl]+'" target="_blank" rel="noopener"'+off+' aria-keyshortcuts="C"><span class="lab"><span>Copy and open<span class="hm">'+SITE[pl]+'</span></span><span><svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true"><path d="M2 8l4 4 7-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Copied</span></span><kbd>C</kbd></a><button class="'+(c?'go':'no')+'" id="dposted" data-a="dposted"'+off+'>Mark posted</button>'+(c&&downloads&&(d?.media||[]).length?'<button class="no" data-a="dsave">Save media</button>':'');
  /* the buttons were rebuilt: keep the keyboard where it was, or on what comes next */
@@ -63,7 +63,7 @@ function pick(id,dir=1){halt();D.id=id||null;D.ask=false;D.copied=false;body.cla
 function begin(o={}){const id='d'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);create('drafts/'+id,{plat:D.plat,text:'',status:'draft',media:[],by:'me',edited:true,note:'',was:null,created:now(),updated:now(),...o});return id}
 const edit=(id,p,wait)=>save('drafts/'+id,{...p,updated:now()},wait);
 async function addFiles(fs){if(!assets)return;if(!D.id){D.id=begin();const p=$('#post');if(p)p._id=D.id}const id=D.id;drawDrafts();
- for(const f of fs){if(f.size>20*1024*1024){toast(f.name+' is over 20 MB',false);continue}D.up++;sync();try{const a=await assets.upload(f);if(N.has(id))edit(id,{media:[...(N.get(id).media||[]),{id:a.id,type:a.contentType||f.type,name:f.name}]})}catch(e){toast(f.name+' was not added. '+(e?.message||'Try again.'),false)}D.up--;sync()}drawDrafts(1)}
+ for(const f of fs){if(f.size>1024*1024*1024){toast(f.name+' is over 1 GB',false);continue}const u={percent:null};D.up.add(u);sync();try{const a=await assets.upload(f,percent=>{u.percent=percent;sync()});if(N.has(id))edit(id,{media:[...(N.get(id).media||[]),{id:a.id,type:a.contentType||f.type,name:f.name}]});else await assets.delete(a.id)}catch(e){toast(f.name+' was not added. '+(e?.message||'Try again.'),false)}D.up.delete(u);sync()}drawDrafts(1)}
 /* files nobody points at any more are removed once Undo is gone */
 function forget(ids){setTimeout(()=>{const used=new Set([...N.values()].flatMap(d=>(d.media||[]).map(m=>m.id)));ids.filter(i=>!used.has(i)).forEach(i=>assets?.delete(i).catch(()=>{}))},9000)}
 

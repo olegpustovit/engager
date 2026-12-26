@@ -615,8 +615,48 @@ const dbApi = {
   },
 };
 
+const MEDIA_PART_BYTES = 32 * 1024 * 1024;
+
+async function uploadParts(file, progress) {
+  const link = await apiFetch('/api/files/upload', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: file.name, type: file.type, size: file.size }),
+  });
+  const fetchPart = opts => apiFetch(link.url, { credentials: 'omit', ...opts }, { raw: true });
+  const offsetOf = r => {
+    const offset = r.headers.get('upload-offset');
+    if (!/^\d+$/.test(offset ?? '') || Number(offset) > file.size) throw makeErr('file', 'Invalid upload offset.');
+    return Number(offset);
+  };
+  let offset = 0, failures = 0, resume = false;
+  progress?.(0);
+  while (offset < file.size) {
+    try {
+      if (resume) {
+        offset = offsetOf(await fetchPart({ method: 'HEAD', headers: { 'Tus-Resumable': link.headers['Tus-Resumable'] } }));
+        if (offset === file.size) break;
+      }
+      const end = Math.min(file.size, offset + link.partBytes);
+      const next = offsetOf(await fetchPart({
+        method: link.method, headers: { ...link.headers, 'Upload-Offset': String(offset) }, body: file.slice(offset, end),
+      }));
+      if (next !== end) throw makeErr('file', 'The upload did not advance as expected.');
+      offset = next;
+      failures = 0;
+      resume = false;
+      progress?.(Math.round(100 * offset / file.size));
+    } catch (e) {
+      if ((!['unavailable', 'file'].includes(e?.code) && ![409, 423, 429].includes(e?.status) && !(e?.status >= 500)) || ++failures >= 4) throw e;
+      resume = true;
+      await new Promise(resolve => setTimeout(resolve, 200 * failures));
+    }
+  }
+  return { id: link.fileId, contentType: link.contentType || file.type, sizeBytes: file.size };
+}
+
 const assetsApi = {
-  async upload(file) {
+  async upload(file, progress) {
+    if (file.size > MEDIA_PART_BYTES) return uploadParts(file, progress);
     const res = await apiFetch('/api/files', {
       method: 'POST',
       headers: {
