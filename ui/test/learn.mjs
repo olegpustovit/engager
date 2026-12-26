@@ -22,6 +22,7 @@ const until = async (f, what) => {
 };
 let p;
 const start = async (o = {}) => {
+  await p?.close();
   await h.reset({ useSeed: false, ops: o.ops || ops, ai: AI });
   p = await h.open({ wait: '#dl', hash: '#drafts', calm: true, ...o });
   await w(p, 250);
@@ -105,7 +106,8 @@ try {
   assert(rows.some((r) => r[0] === 'cut' && r[1].includes('Two people told us')), 'a removed line is there');
   assert(rows.some((r) => r[0] === 'same'), 'lines that are the same are there');
   assert.deepEqual(await p.evaluate(() => pairs('a one\nb two', 'a one\nb two').map((x) => x[0].t === x[1].t)), [true, true]);
-  const all = await p.evaluate(() => [...document.querySelectorAll('#dcv .now')].map((e) => e.textContent).filter(Boolean).join('|'));
+  const all = await p.evaluate(() => [...document.querySelectorAll('#dcv .now')].map((e) => { const c = e.cloneNode(true); c.querySelectorAll('del').forEach((x) => x.remove()); return c.textContent }).filter(Boolean).join('|'));
+  assert(rows.some((r) => r[0] === 'near'), 'a small change stays inside one paragraph');
   assert.equal(all, mine.split('\n').filter((l) => l.trim()).join('|'), 'every word of the post is in the comparison');
   const now = p.locator('#dcv .now[data-at]').nth(1);
   const at = Number(await now.getAttribute('data-at'));
@@ -125,8 +127,9 @@ try {
   assert.deepEqual(f.fb, { post: ['Weak first line'], note: 'I never open with the world.' });
   assert.equal(f.learned, false);
   assert.equal(f.note, body('n2').note, 'the note of the agent is another field');
-  await until(async () => (await text('#dfbq')).includes('Your agent reads this before its next posts'), 'the receipt');
-  await p.keyboard.press('Escape');
+  await until(async () => (await text('#dfbq')).includes('for your agent’s next posts'), 'the receipt');
+  await p.keyboard.press('Enter');
+  assert(!(await seen('#note')) && (await text('#dfbq')).includes('Saved with your words'), 'Enter is done, and the line says so');
   await p.focus('#dfb .chips button');
   await p.keyboard.press('Escape');
   assert.equal(await p.evaluate(() => document.activeElement.id), 'dwhy');
@@ -160,6 +163,7 @@ try {
   assert.equal(gone.status, 'draft');
   assert(!(await p.locator('#dl [data-v=n4]').count()), 'but not on the page');
   await p.click('#slot [data-v="Said it before"]');
+  assert.equal(await text('#slot em'), 'Saved');
   await p.click('#slot [data-a=dother]');
   await p.keyboard.type('In the spring.');
   await p.keyboard.press('Enter');
@@ -175,12 +179,16 @@ try {
   assert(heard.includes('Said it before') && heard.includes('In the spring.') && heard.includes('Too long'), heard);
   await p.click('.heard li:has-text("Said it before") button');
   await until(async () => (await doc('n4')).dropped === null, 'Bring back');
+  assert(!(await doc('n4')).fb.post.includes('Said it before'), 'a post that is back has no reason for deleting it');
   await p.waitForSelector('.write');
   assert((await p.inputValue('#post')).startsWith('A small team'));
   await p.click('[data-a=ddel]');
   await until(async () => (await doc('n4')).dropped, 'deleted again');
+  await p.click('#slot [data-v="Weak idea"]');
+  await until(async () => (await doc('n4')).fb.post.includes('Weak idea'), 'a reason for it');
   await p.click('#slot [data-a=undo]');
   await until(async () => (await doc('n4')).dropped === null, 'Undo');
+  assert(!(await doc('n4')).fb.post.length, 'Undo takes the reason back too');
   await pick('n5');
   await p.click('[data-a=ddel]');
   await until(async () => !(await doc('n5')), 'a post of one’s own is really deleted');
@@ -200,6 +208,30 @@ try {
   assert.equal((await doc('n3')).ai.text, first.text);
   assert.equal((await text('#dver')).trim(), 'Written by Claude', 'its first words are still its own');
   step('an agent’s change refused');
+
+  // Proofread corrects, it does not rewrite; and an AI change to somebody's own post keeps their words
+  const typo = { ...body('n4'), text: 'A small team does not need a bigg plan.', ai: { text: 'A small team does not need a bigg plan.', by: 'Claude Code', at: body('n4').created } };
+  await start({ ops: [...base.filter((x) => !x.path.startsWith('drafts/')), { path: 'drafts/t', body: typo }, { path: 'drafts/n5', body: body('n5') }] });
+  await h.ai({ delayMs: 20, mode: 'map', status: 200, answers: { [typo.text]: { text: typo.text.replace('bigg', 'big'), notes: [{ was: 'bigg', now: 'big', kind: 'spelling', why: '' }] } } });
+  await pick('t');
+  await p.click('#pf [data-a=pfrun]');
+  await p.waitForSelector('#pfn');
+  await until(async () => (await doc('t')).text.includes('big plan'), 'the correction');
+  assert.equal((await text('#dver')).trim(), 'Written by Claude', 'a corrected post is still the AI’s');
+  await write(' Ours has none.');
+  assert(await seen('#dver [data-v=ai]'), 'a real change is a rewrite');
+  await pick('n5');
+  await h.ai({ delayMs: 20, mode: 'auto', status: 200 });
+  await p.click('[data-a=dask]');
+  await p.fill('.ask1 input', 'shorter');
+  await p.keyboard.press('Enter');
+  await p.waitForSelector('#marks:not([hidden])');
+  const asked = await until(async () => (await doc('n5')).ai && doc('n5'), 'the changed post');
+  assert.deepEqual(asked.mine, [body('n5').text]);
+  await p.click('[data-a=dseen]');
+  await p.click('#dver [data-v=mine]');
+  assert.equal(await p.locator('#dcv').textContent(), body('n5').text, 'their own words are one press away');
+  step('Proofread and Ask for a change');
 
   // sizes: nothing moves, nothing is cut, everything can be pressed
   const more = structuredClone(ops);

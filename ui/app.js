@@ -126,7 +126,7 @@ const SHORT={'Not true about me':'Not true','Pointless question':'Bad question'}
 /* the same question for a reply that was changed and for a person who was skipped; every reason stays where it is */
 const fbHTML=(t,k=st(t)==='skipped'?'post':'reply',fb=t.fb||{})=>{const q=k==='post'?'Why did you skip this one?':'What was wrong with the AI’s version?';return'<p id="fbq"><span>'+q+'</span><span class="ok" role="status"></span></p><div class="chips" role="group" aria-label="'+q+'">'+WHY[k].map(w=>chip('fb',k,fb[k],w)).join('')+(k==='reply'?'<button data-a="say" aria-expanded="'+!!fb.note+'">Other</button>':'')+'</div>'+(k==='reply'?'<textarea id="note" data-i="note" rows="1" aria-label="In your own words" placeholder="In your own words">'+esc(fb.note||'')+'</textarea>':'')};
 /* the question turns into a receipt once a reason is really saved */
-function receipt(now){const q=$('#fbq'),t=sel(),fb=t?.fb,k=st(t||{})==='skipped'?'post':'reply',has=!!(fb?.[k]?.length||k==='reply'&&fb?.note?.trim()),p='targets/'+S.sel;if(!q)return;const on=has&&(q.classList.contains('ok')||now||!pend.has(p)&&!busy.has(p));if(on)$('.ok',q).textContent=t.learned?'Your agent has read this':'Your agent reads this before its next replies';if(q.classList.contains('ok')!==on){q.classList.toggle('ok',on);wash(q)}}
+function receipt(now){const q=$('#fbq'),t=sel(),fb=t?.fb,k=st(t||{})==='skipped'?'post':'reply',has=!!(fb?.[k]?.length||k==='reply'&&fb?.note?.trim()),p='targets/'+S.sel;if(!q)return;const on=has&&(q.classList.contains('ok')||now||!pend.has(p)&&!busy.has(p));if(on)$('.ok',q).textContent=t.learned?'Your agent has read this':'Saved. Your agent reads this before its next replies';if(q.classList.contains('ok')!==on){q.classList.toggle('ok',on);wash(q)}}
 const saved=path=>{if(S.view==='replies'&&path==='targets/'+S.sel)receipt(true);if(S.view==='drafts'&&path==='drafts/'+D.id)dtold(true)};
 /* opens under the text after the first real change; it never takes the caret and asks for nothing */
 function ask(on){if(R.ask===on)return;R.ask=on;asked();if(on)move($('#ask'),[{opacity:0,transform:'translateX(10px)'},{opacity:1,transform:'none'}],260)}
@@ -271,7 +271,7 @@ const act={
  gundo(b){const k=b.dataset.v,c=G.log[k],v=G[k];setG(k,c.was,0);guideAgain();undo=()=>{save('guide/main',{[k]:v,log:{[k]:c}});if(S.view==='guide')guideAgain()};toast('Changed back')},
  lon(b){const l=L.get(b.dataset.v);save('lessons/'+b.dataset.v,{on:!l.on});b.setAttribute('aria-checked',!!l.on);b.closest('.les').classList.toggle('off',!l.on)},
  ladd(b){const k=b.dataset.v,id='h'+Date.now().toString(36);create('lessons/'+id,{kind:k,text:'',why:'',on:true,by:'me',at:new Date().toISOString()});$('#les-'+k).innerHTML=lessons(k);const t=$('[data-id="'+id+'"]');t.focus();move(t.closest('.les'),[{transform:'translateY(16px)',opacity:0},{transform:'none',opacity:1}],420)},
- gopost(b){const id=b.dataset.v;if(N.get(id)?.dropped)edit(id,{dropped:null});back(id)},
+ gopost(b){const id=b.dataset.v;const d=N.get(id);if(d?.dropped)edit(id,{dropped:null,fb:{post:(d.fb?.post||[]).filter(x=>SAID.post.includes(x))}});back(id)},
  goto(b){S.view='replies';S.sel=b.dataset.v;render(-1);current()},
  kind(b){S.kind=b.dataset.v;S.row=null;S.more=30;posts()},site(b){const k=b.dataset.v;S.on[k]=!S.on[k];if(!S.on.x&&!S.on.linkedin)S.on[k==='x'?'linkedin':'x']=true;S.row=null;posts()},
  sort(b){S.sort=b.dataset.v;$('#plist').innerHTML=postList();$('[data-a=sort][data-v='+S.sort+']').focus()},row:b=>openRow(b.dataset.v),more(){S.more+=40;$('#plist').innerHTML=postList()},

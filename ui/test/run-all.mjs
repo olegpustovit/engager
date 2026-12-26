@@ -18,6 +18,7 @@ const tests = [
   'layout.mjs',
   'anchor.mjs',
   'card.mjs',
+  'learn.mjs',
   'caret.mjs',
   'fit.mjs',
   'proof.mjs',
