@@ -71,7 +71,7 @@ writeFileSync(new URL(jsName, assets), jsMin);
 // 4. Write index.html pointing at the hashed CSS and JS assets (no inline scripts)
 let html = readText("index.html");
 html = html.replace(
-  /<link rel="stylesheet" href="/app.css">[sS]*?<link rel="stylesheet" href="/real.css">/,
+  /<link rel="stylesheet" href="\/app\.css">[\s\S]*?<link rel="stylesheet" href="\/real\.css">/,
   '<link rel="stylesheet" href="/assets/' + cssName + '">',
 );
 html = html.replace(
