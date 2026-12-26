@@ -1,5 +1,6 @@
 mod catalog;
 mod drafts;
+mod edits;
 mod guide;
 mod link;
 mod similarity;
@@ -201,12 +202,19 @@ async fn run(call: Call, name: &str, read: bool) -> ToolResult {
     let schema = V::parse(schema).expect("tool schema");
     let result = async {
         validate(&args, &schema, "")?;
-        transact(owner, by, name, read, args).await
+        if name == "list_edits" {
+            return Ok(ToolResult::json(edits::list(owner, &args).await?));
+        }
+        let body = transact(owner, by, name, read, args).await?;
+        Ok(if name == "get_guide" {
+            ToolResult::text(body.s("guide"))
+        } else {
+            ToolResult::json(body.as_json().into_bytes())
+        })
     }
     .await;
     match result {
-        Ok(body) if name == "get_guide" => ToolResult::text(body.s("guide")),
-        Ok(body) => ToolResult::json(body.as_json().into_bytes()),
+        Ok(reply) => reply,
         Err(Error::Fix(message)) => ToolResult::error(message),
         Err(Error::Db(e)) => {
             log::event("error", "Engager tool failed", &[("state", F::S(e.sqlstate().unwrap_or("io")))]);

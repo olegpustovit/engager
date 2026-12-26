@@ -12,6 +12,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_sessions.sql")),
     (4, include_str!("../migrations/0004_file_cleanup.sql")),
     (5, include_str!("../migrations/0005_oauth.sql")),
+    (6, include_str!("../migrations/0006_wording_versions.sql")),
 ];
 
 /// Queries from `src/sql/account.sql`.
@@ -930,6 +931,189 @@ FROM docs WHERE owner = $1 AND kind = 'targets' AND body->>'day' = $2 AND body->
         let mut failed = Ok(());
         let rows = db
             .query(SQL, &params, |r| match UpdatedAfter::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+}
+
+/// Queries from `src/sql/edits.sql`.
+pub mod edits {
+    use super::*;
+
+    pub struct Recent<'a> {
+        pub cursor: &'a str,
+        pub item: Json<'a>,
+    }
+
+    impl<'a> Recent<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { cursor: super::need(r.text()?, "cursor")?, item: super::need(r.jsonb()?.map(Json), "item")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"cursor\":");
+            json::str(out, self.cursor.as_bytes());
+            out.extend_from_slice(b",\"item\":");
+            out.extend_from_slice(self.item.0.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn recent(
+        db: &mut Pg,
+        owner: i64,
+        kind: Option<&str>,
+        platform: Option<&str>,
+        since: Option<&str>,
+        before_at: Option<&str>,
+        before_seq: Option<i64>,
+        include_learned: bool,
+        limit: i64,
+        mut row: impl FnMut(Recent<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"WITH page AS MATERIALIZED (
+    SELECT h.owner, h.kind, h.doc_id, h.at, h.seq
+    FROM wording_versions h
+    WHERE h.owner = $1 AND h.latest AND ($2::text IS NULL OR h.kind = $2)
+        AND ($4::text IS NULL OR h.at >= $4::text::date::timestamp AT TIME ZONE 'UTC')
+        AND ($5::text IS NULL OR (h.at, h.seq) < ($5::text::timestamptz, $6::bigint))
+        AND (($3::text IS NULL AND $7::boolean) OR EXISTS (
+            SELECT FROM docs d WHERE (d.owner, d.kind, d.id) = (h.owner, h.kind, h.doc_id)
+                AND ($3::text IS NULL OR d.body->>'plat' = $3)
+                AND ($7::boolean OR d.body->'learned' IS DISTINCT FROM 'true'::jsonb) OFFSET 0
+        ))
+    ORDER BY h.at DESC, h.seq DESC LIMIT $8
+)
+SELECT to_char(p.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' || p.seq AS "cursor!",
+    jsonb_build_object(
+        'id', p.doc_id, 'kind', CASE p.kind WHEN 'targets' THEN 'reply' ELSE 'post' END,
+        'platform', d.body->>'plat', 'date', left(coalesce(d.body->>'day', d.body->>'postedAt', d.body->>'created'), 10),
+        'status', d.body->>'status', 'learned', d.body->'learned' IS NOT DISTINCT FROM 'true'::jsonb,
+        'first_ai_text', left(first_ai.words, 1000),
+        'last_ai_text', CASE WHEN last_ai.words IS DISTINCT FROM first_ai.words THEN left(last_ai.words, 1000) END,
+        'user_or_posted_text', left(chosen.words, 1000),
+        'changed', CASE WHEN first_ai.words IS NOT NULL AND chosen.words IS NOT NULL THEN matched.seq IS NULL END,
+        'posted', d.closed AND coalesce(chosen.posted, false),
+        'posted_as_written', d.closed AND coalesce(chosen.posted, false) AND matched.seq IS NOT NULL,
+        'why', left(d.body->>'why', 500),
+        'note', left(CASE WHEN p.kind = 'targets' THEN d.body#>>'{fb,note}' ELSE d.body->>'note' END, 500),
+        'reply_reasons', coalesce(reasons.items, '[]'::jsonb), 'skip_reasons', coalesce(skips.items, '[]'::jsonb),
+        'truncated', coalesce(length(first_ai.words) > 1000, false)
+            OR coalesce(length(last_ai.words) > 1000, false) OR coalesce(length(chosen.words) > 1000, false)
+    ) AS "item!"
+FROM page p
+JOIN LATERAL (
+    SELECT d.body, d.body->>'status' IN ('done', 'posted') AS closed
+    FROM docs d WHERE (d.owner, d.kind, d.id) = (p.owner, p.kind, p.doc_id) OFFSET 0
+) d ON true
+LEFT JOIN LATERAL (
+    SELECT v.words FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id)
+        AND v.who = 'ai' ORDER BY v.seq LIMIT 1
+) first_ai ON true
+LEFT JOIN LATERAL (
+    SELECT v.words FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id)
+        AND v.who = 'ai' ORDER BY v.seq DESC LIMIT 1
+) last_ai ON true
+LEFT JOIN LATERAL (
+    SELECT v.words, v.posted FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id)
+        AND NOT v.set_aside AND ((d.closed AND v.posted) OR (v.who = 'me' AND NOT v.posted))
+        ORDER BY v.posted DESC, v.seq DESC LIMIT 1
+) chosen ON true
+LEFT JOIN LATERAL (
+    SELECT v.seq FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = (p.owner, p.kind, p.doc_id)
+        AND v.who = 'ai' AND v.words = chosen.words LIMIT 1
+) matched ON true
+LEFT JOIN LATERAL (
+    SELECT jsonb_agg(left(value #>> '{}', 200) ORDER BY n) AS items
+    FROM jsonb_array_elements(CASE jsonb_typeof(d.body#>'{fb,reply}')
+        WHEN 'array' THEN d.body#>'{fb,reply}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
+    WHERE n <= 8 AND jsonb_typeof(value) = 'string'
+) reasons ON true
+LEFT JOIN LATERAL (
+    SELECT jsonb_agg(left(value #>> '{}', 200) ORDER BY n) AS items
+    FROM jsonb_array_elements(CASE jsonb_typeof(d.body#>'{fb,post}')
+        WHEN 'array' THEN d.body#>'{fb,post}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
+    WHERE n <= 8 AND jsonb_typeof(value) = 'string'
+) skips ON true
+ORDER BY p.at DESC, p.seq DESC"#;
+        let params = [
+            Param::Int8(owner),
+            kind.map_or(Param::Null, |v| Param::Text(v)),
+            platform.map_or(Param::Null, |v| Param::Text(v)),
+            since.map_or(Param::Null, |v| Param::Text(v)),
+            before_at.map_or(Param::Null, |v| Param::Text(v)),
+            before_seq.map_or(Param::Null, |v| Param::Int8(v)),
+            Param::Bool(include_learned),
+            Param::Int8(limit),
+        ];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Recent::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct Versions<'a> {
+        pub cursor: &'a str,
+        pub item: Json<'a>,
+    }
+
+    impl<'a> Versions<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self { cursor: super::need(r.text()?, "cursor")?, item: super::need(r.jsonb()?.map(Json), "item")? })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"cursor\":");
+            json::str(out, self.cursor.as_bytes());
+            out.extend_from_slice(b",\"item\":");
+            out.extend_from_slice(self.item.0.as_bytes());
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn versions(
+        db: &mut Pg,
+        owner: i64,
+        kind: &str,
+        id: &str,
+        since: Option<&str>,
+        before_at: Option<&str>,
+        before_seq: Option<i64>,
+        limit: i64,
+        mut row: impl FnMut(Versions<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT to_char(v.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' || v.seq AS "cursor!",
+    jsonb_build_object('at', to_char(v.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'who', v.who, 'agent', v.agent, 'text', v.words, 'posted', v.posted, 'set_aside', v.set_aside) AS "item!"
+FROM wording_versions v WHERE (v.owner, v.kind, v.doc_id) = ($1, $2, $3)
+    AND ($4::text IS NULL OR v.at >= $4::text::date::timestamp AT TIME ZONE 'UTC')
+    AND ($5::text IS NULL OR (v.at, v.seq) < ($5::text::timestamptz, $6::bigint))
+ORDER BY v.at DESC, v.seq DESC LIMIT $7"#;
+        let params = [
+            Param::Int8(owner),
+            Param::Text(kind),
+            Param::Text(id),
+            since.map_or(Param::Null, |v| Param::Text(v)),
+            before_at.map_or(Param::Null, |v| Param::Text(v)),
+            before_seq.map_or(Param::Null, |v| Param::Int8(v)),
+            Param::Int8(limit),
+        ];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Versions::read(r) {
                 Ok(read) => row(read),
                 Err(e) => failed = Err(e),
             })

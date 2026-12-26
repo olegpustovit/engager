@@ -1,4 +1,5 @@
 //! The server over HTTP. Each case creates its own database and file directory.
+//! Run the heavier cases one at a time to avoid concurrent database cleanup hitting the two-second limit.
 use mote::json::{self as j, Val};
 use mote_pg::{Param, Pg};
 use std::{
@@ -359,7 +360,7 @@ fn event(io: &mut BufReader<TcpStream>, expected: i64) {
 }
 
 #[test]
-fn sync_two_copies_and_isolated_events() {
+fn serial_sync_two_copies_and_isolated_events() {
     let db = Scratch::new();
     let a = App::start(&db);
     let b = App::start(&db);
@@ -437,7 +438,7 @@ fn imports_atomically_and_survives_restart() {
 }
 
 #[test]
-fn uploads_and_ranges_are_private_and_limited() {
+fn serial_uploads_and_ranges_are_private_and_limited() {
     let db = Scratch::new();
     let app = App::start(&db);
     let alice = db.account(1);
@@ -567,8 +568,19 @@ fn quoted(text: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
+fn objects<'a>(data: &'a str, name: &str) -> Vec<&'a str> {
+    let mut result = Vec::new();
+    j::array(nested(data, name).as_bytes(), |item| {
+        let Val::Raw(item) = item else { return false };
+        result.push(item);
+        true
+    })
+    .unwrap();
+    result
+}
+
 #[test]
-fn oauth_connections_and_mcp_tools_are_owner_scoped() {
+fn serial_oauth_connections_and_mcp_tools_are_owner_scoped() {
     let db = Scratch::new();
     let app = App::start(&db);
     let alice = db.account(1);
@@ -585,7 +597,8 @@ fn oauth_connections_and_mcp_tools_are_owner_scoped() {
         true
     })
     .unwrap();
-    assert_eq!(count, 16);
+    assert_eq!(count, 17);
+    assert!(tools.body.contains(r#""name":"list_edits""#));
     let skills = app.rpc(&token, "skills/list", "{}").ok(200);
     assert!(
         skills.body.contains("skill://find-engagement/SKILL.md")
@@ -647,7 +660,7 @@ fn oauth_connections_and_mcp_tools_are_owner_scoped() {
 }
 
 #[test]
-fn mcp_guide_targets_posts_and_reconciliation() {
+fn serial_mcp_guide_targets_posts_and_reconciliation() {
     let db = Scratch::new();
     let app = App::start(&db);
     let alice = db.account(1);
@@ -719,7 +732,7 @@ fn mcp_guide_targets_posts_and_reconciliation() {
 }
 
 #[test]
-fn mcp_targets_can_be_migrated_corrected_and_deleted() {
+fn serial_mcp_targets_can_be_migrated_corrected_and_deleted() {
     let db = Scratch::new();
     let app = App::start(&db);
     let (alice, bob) = (db.account(1), db.account(2));
@@ -1087,6 +1100,221 @@ fn serial_mcp_accepts_full_post_batches_and_names_document_limit_errors() {
     let update = call("update_target", &format!(r#"{{"id":"2026-03-16-x-50","text":{oversized}}}"#));
     assert!(tool_error(&update).contains("2026-03-16-x-50 is too large"));
 }
+
+#[test]
+fn serial_wording_versions_capture_replies_and_page_through_owned_documents() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let (alice, bob) = (db.account(1), db.account(2));
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let (_, other, _) = connect_agent(&app, &bob, "Other");
+    let call = |name: &str, args: &str| app.call(&token, name, args).ok(200);
+    let edit = |args: &str| call("list_edits", args);
+    let added = call(
+        "add_targets",
+        r#"{"day":"2026-03-16","targets":[
+        {"url":"https://x.com/a/status/401","name":"A","reply":"First AI","text":"Source only.","why":"Reason."},
+        {"url":"https://linkedin.com/feed/update/urn:li:activity:7250000000000000042/","name":"B","reply":"AI as written","text":"Another source."},
+        {"url":"https://x.com/a/status/403","name":"C","reply":"One AI","text":"Stranger's words."}]}"#,
+    );
+    assert_eq!(nested(tool_data(&added), "added").matches("2026-03-16").count(), 3);
+    let a = "2026-03-16-x-01";
+    let b = "2026-03-16-linkedin-01";
+    let c = "2026-03-16-x-02";
+    let detail = |id| edit(&format!(r#"{{"kind":"reply","id":"{id}"}}"#));
+    assert_eq!(
+        string(tool_data(&call("update_target", &format!(r#"{{"id":"{a}","reply":"Second AI"}}"#))), "updated"),
+        a
+    );
+    for words in ["T", "Typing", "Typing is done", "Typing is done"] {
+        app.doc("PATCH", &format!("targets/{a}"), &alice, &format!(r#"{{"reply":"{words}"}}"#)).ok(200);
+    }
+    let before_post = detail(a);
+    let versions = objects(tool_data(&before_post), "versions");
+    assert_eq!(
+        versions.iter().map(|row| string(row, "text")).collect::<Vec<_>>(),
+        ["Typing is done", "Second AI", "First AI"]
+    );
+    assert_eq!(string(versions[1], "agent"), "Scout");
+    assert_eq!(string(versions[0], "who"), "me");
+    app.doc("PATCH", &format!("targets/{a}"), &alice, r#"{"status":"done","reply":"Actually posted","mine":["Typing is done"],"learned":true,"fb":{"reply":["Too formal"],"note":"Use everyday words"}}"#).ok(200);
+    let done = call("set_target_status", &format!(r#"{{"ids":["{b}"],"status":"done"}}"#));
+    assert!(nested(tool_data(&done), "updated").contains(b));
+    app.doc(
+        "PATCH",
+        &format!("targets/{c}"),
+        &alice,
+        r#"{"status":"skipped","mine":["Set aside only"],"fb":{"post":["Off topic"]}}"#,
+    )
+    .ok(200);
+
+    let data = edit("{}");
+    let all = objects(tool_data(&data), "edits");
+    assert_eq!(all.iter().map(|row| string(row, "id")).collect::<Vec<_>>(), [c, b, a]);
+    assert!(matches!(field(all[0], "user_or_posted_text"), Val::Null));
+    assert!(nested(all[0], "skip_reasons").contains("Off topic"));
+    assert!(matches!(field(all[1], "posted_as_written"), Val::Bool(true)));
+    assert!(matches!(field(all[1], "changed"), Val::Bool(false)));
+    assert_eq!(string(all[2], "first_ai_text"), "First AI");
+    assert_eq!(string(all[2], "last_ai_text"), "Second AI");
+    assert_eq!(string(all[2], "user_or_posted_text"), "Actually posted");
+    assert!(matches!(field(all[2], "changed"), Val::Bool(true)));
+    assert!(matches!(field(all[2], "posted_as_written"), Val::Bool(false)));
+    assert_eq!(string(all[2], "note"), "Use everyday words");
+    assert_eq!(string(all[2], "why"), "Reason.");
+    assert!(nested(all[2], "reply_reasons").contains("Too formal"));
+    assert!(!data.body.contains("Source only") && !data.body.contains("Set aside only"));
+    let aside = detail(c);
+    let aside = objects(tool_data(&aside), "versions");
+    assert_eq!(string(aside[0], "text"), "Set aside only");
+    assert!(matches!(field(aside[0], "set_aside"), Val::Bool(true)));
+
+    let first = edit(r#"{"limit":1,"kind":"reply"}"#);
+    let cursor = string(tool_data(&first), "before");
+    let second = edit(&format!(r#"{{"kind":"reply","before":"{cursor}","limit":1}}"#));
+    let data = tool_data(&second);
+    assert_eq!(string(objects(data, "edits")[0], "id"), b);
+    let cursor = string(data, "before");
+    let last = edit(&format!(r#"{{"before":"{cursor}","limit":1}}"#));
+    assert_eq!(string(objects(tool_data(&last), "edits")[0], "id"), a);
+    assert!(matches!(field(tool_data(&last), "before"), Val::Null));
+    let older = detail(a);
+    let cursor = string(tool_data(&older), "before");
+    let older = edit(&format!(r#"{{"kind":"reply","id":"{a}","before":"{cursor}"}}"#));
+    assert_eq!(string(objects(tool_data(&older), "versions")[0], "text"), "First AI");
+    let visible = edit(r#"{"platform":"x","include_learned":false}"#);
+    assert_eq!(string(objects(tool_data(&visible), "edits")[0], "id"), c);
+    let future = edit(r#"{"since":"2099-01-01"}"#);
+    assert_eq!(nested(tool_data(&future), "edits"), "[]");
+    assert!(tool_error(&edit(r#"{"before":"nonsense"}"#)).contains("before cursor"));
+    assert!(tool_error(&edit(r#"{"kind":"reply","id":"unseen","limit":4}"#)).contains("at most 3"));
+
+    for (args, field) in [("{}".to_owned(), "edits"), (format!(r#"{{"id":"{a}","kind":"reply"}}"#), "versions")] {
+        let foreign = app.call(&other, "list_edits", &args).ok(200);
+        assert_eq!(nested(tool_data(&foreign), field), "[]");
+    }
+    app.doc("DELETE", &format!("targets/{a}"), &alice, "").ok(200);
+    let gone = detail(a);
+    assert_eq!(nested(tool_data(&gone), "versions"), "[]");
+    db.sql("DO $$ BEGIN IF EXISTS (SELECT FROM wording_versions WHERE doc_id = '2026-03-16-x-01') THEN RAISE EXCEPTION 'history survived deletion'; END IF; END $$");
+}
+
+#[test]
+fn serial_wording_versions_capture_post_drafts_and_receipts() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Writer");
+    let call = |name: &str, args: &str| app.call(&token, name, args).ok(200);
+    let save = call("save_draft", r#"{"platform":"x","text":"The first AI post."}"#);
+    let saved = nested(tool_data(&save), "draft");
+    let id = string(saved, "id");
+    let path = format!("drafts/{id}");
+    let seen = string(saved, "updated");
+    let redraft = call("save_draft", &format!(r#"{{"id":"{id}","seen":"{seen}","text":"The second AI post."}}"#));
+    assert!(!matches!(field(tool_data(&redraft), "draft"), Val::Null));
+    app.doc("PATCH", &path, &alice, r#"{"text":"I changed it.","edited":true,"was":null}"#).ok(200);
+    app.doc("PATCH", &path, &alice, r#"{"text":"I rewrote it!","edited":true,"was":null}"#).ok(200);
+    app.doc("PATCH", &path, &alice, r#"{"text":"I rewrote it.","edited":true,"was":{"text":"I rewrote it!","kind":"proof","by":"AI","at":"2026-12-26T12:00:00Z"}}"#).ok(200);
+    app.doc("PATCH", &path, &alice, r#"{"text":"I rewrote it again.","edited":true,"was":null}"#).ok(200);
+    app.doc("PATCH", &path, &alice, &format!(r#"{{"status":"posted","post":"d-{id}","was":null}}"#)).ok(200);
+    app.doc(
+        "PUT",
+        &format!("posts/d-{id}"),
+        &alice,
+        &format!(
+            r#"{{"plat":"x","date":"2026-12-26","kind":"post","draft":"{id}","text":"This is what was published."}}"#
+        ),
+    )
+    .ok(200);
+    let data = call("list_edits", r#"{"kind":"post"}"#);
+    let edits = objects(tool_data(&data), "edits");
+    assert_eq!(edits.len(), 1);
+    assert_eq!(string(edits[0], "first_ai_text"), "The first AI post.");
+    assert_eq!(string(edits[0], "last_ai_text"), "I rewrote it.");
+    assert_eq!(string(edits[0], "user_or_posted_text"), "This is what was published.");
+    assert!(matches!(field(edits[0], "changed"), Val::Bool(true)));
+    let detail = call("list_edits", &format!(r#"{{"kind":"post","id":"{id}"}}"#));
+    let recent = objects(tool_data(&detail), "versions");
+    assert_eq!(string(recent[0], "text"), "This is what was published.");
+    assert!(matches!(field(recent[0], "posted"), Val::Bool(true)));
+    assert_eq!(string(recent[2], "who"), "ai");
+    assert_eq!(string(recent[2], "agent"), "AI");
+    let before = string(tool_data(&detail), "before");
+    let detail = call("list_edits", &format!(r#"{{"kind":"post","id":"{id}","before":"{before}"}}"#));
+    let older = objects(tool_data(&detail), "versions");
+    assert_eq!(
+        older.iter().map(|row| string(row, "text")).collect::<Vec<_>>(),
+        ["I rewrote it!", "The second AI post.", "The first AI post."]
+    );
+    let sync = app.sync(&alice, 0);
+    assert!(!sync.body.contains("The first AI post.") && !sync.body.contains("wording_versions"));
+
+    let unchanged = call("save_draft", r#"{"platform":"x","text":"Making a post about gardens and wetlands."}"#);
+    let unchanged = string(nested(tool_data(&unchanged), "draft"), "id");
+    let marked = call("mark_posted", &format!(r#"{{"id":"{unchanged}"}}"#));
+    assert_eq!(string(tool_data(&marked), "draft"), unchanged);
+    let list = call("list_edits", r#"{"kind":"post","limit":1}"#);
+    let row = objects(tool_data(&list), "edits")[0];
+    assert_eq!(string(row, "user_or_posted_text"), "Making a post about gardens and wetlands.");
+    assert!(matches!(field(row, "posted_as_written"), Val::Bool(true)));
+}
+
+#[test]
+fn serial_wording_versions_backfill_and_bound_history() {
+    let db = Scratch::new();
+    let url = db.url.clone();
+    mote_pg::test::run(async move |_| {
+        let mut pg = Pg::connect(&url).await?;
+        assert_eq!(mote_pg::migrate(&mut pg, SCHEMA_FIVE).await?, 5);
+        Ok(())
+    });
+    let alice = db.account(1);
+    db.sql(r#"INSERT INTO docs (owner,kind,id,body,rev) VALUES
+        (1,'targets','old-reply','{"plat":"x","day":"2026-01-08","status":"done","draft":"Old AI","by":"Scout","reply":"Old posted","mine":"Old aside"}',1),
+        (1,'drafts','unknown','{"plat":"linkedin","status":"draft","text":"Old manual edit","by":"Writer","edited":true,"was":null,"updated":"2026-01-04T00:00:00Z"}',1),
+        (1,'drafts','known','{"plat":"linkedin","status":"draft","text":"Old known AI","by":"Writer","edited":false,"updated":"2026-01-05T00:00:00Z"}',1)"#);
+    let app = App::start(&db);
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let edit = |args: &str| app.call(&token, "list_edits", args).ok(200);
+    let response = edit(r#"{"kind":"post","platform":"linkedin"}"#);
+    let rows = objects(tool_data(&response), "edits");
+    assert_eq!(string(rows[0], "first_ai_text"), "Old known AI");
+    assert!(matches!(field(rows[1], "first_ai_text"), Val::Null));
+    assert_eq!(string(rows[1], "user_or_posted_text"), "Old manual edit");
+    let response = edit(r#"{"kind":"reply","since":"2026-01-08"}"#);
+    let rows = objects(tool_data(&response), "edits");
+    assert_eq!(string(rows[0], "first_ai_text"), "Old AI");
+    assert_eq!(string(rows[0], "user_or_posted_text"), "Old posted");
+    let history = edit(r#"{"kind":"reply","id":"old-reply"}"#);
+    assert!(history.body.contains("Old aside"));
+
+    let import = r#"{"docs":[{"path":"targets/imported-edits","body":{"plat":"x","day":"2026-01-09","status":"todo","draft":"First preserved","by":"Scout","mine":[],"reply":null}}]}"#;
+    assert_eq!(app.send("POST", "/api/import", &alice, import).ok(200).body, r#"{"added":1,"kept":0}"#);
+    assert_eq!(app.send("POST", "/api/import", &alice, import).ok(200).body, r#"{"added":0,"kept":1}"#);
+    let imported = edit(r#"{"kind":"reply","id":"imported-edits"}"#);
+    assert_eq!(objects(tool_data(&imported), "versions").len(), 1);
+    app.doc("PATCH", "targets/imported-edits", &alice, r#"{"status":"done"}"#).ok(200);
+    app.doc("PATCH", "targets/imported-edits", &alice, r#"{"status":"todo"}"#).ok(200);
+    db.sql("DO $$ BEGIN FOR i IN 1..70 LOOP UPDATE docs SET body = jsonb_set(body, '{draft}', to_jsonb(i::text || repeat('y',1400))) WHERE owner=1 AND kind='targets' AND id='imported-edits'; END LOOP; END $$");
+    db.sql("DO $$ BEGIN IF (SELECT count(*) FROM wording_versions WHERE doc_id='imported-edits') <> 65 OR NOT EXISTS (SELECT FROM wording_versions WHERE doc_id='imported-edits' AND posted AND words='First preserved') THEN RAISE EXCEPTION 'history did not keep its bounds and originals'; END IF; END $$");
+    let bounded = edit(r#"{"kind":"reply","limit":1}"#);
+    let rows = objects(tool_data(&bounded), "edits");
+    assert_eq!(string(rows[0], "first_ai_text"), "First preserved");
+    assert_eq!(string(rows[0], "last_ai_text").len(), 1000);
+    assert!(matches!(field(rows[0], "truncated"), Val::Bool(true)));
+    let detail = edit(r#"{"kind":"reply","id":"imported-edits","limit":1}"#);
+    assert_eq!(string(objects(tool_data(&detail), "versions")[0], "text").len(), 1402);
+    db.sql("DELETE FROM users WHERE id=1; DO $$ BEGIN IF EXISTS (SELECT FROM wording_versions WHERE owner=1) THEN RAISE EXCEPTION 'history survived account deletion'; END IF; END $$");
+}
+
+const SCHEMA_FIVE: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_engager.sql")),
+    (3, include_str!("../migrations/0003_sessions.sql")),
+    (4, include_str!("../migrations/0004_file_cleanup.sql")),
+    (5, include_str!("../migrations/0005_oauth.sql")),
+];
 
 #[test]
 fn oauth_migration_matches_the_pinned_engine() {

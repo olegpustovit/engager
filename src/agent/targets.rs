@@ -352,7 +352,7 @@ pub async fn set_status(store: &mut Store<'_>, args: &V) -> Result<V> {
 }
 
 /// YYYY-MM-DD, alone or followed by a UTC time.
-fn time(s: &str) -> bool {
+pub(super) fn time(s: &str) -> bool {
     let Some((day, time)) = s.split_once('T') else { return date(s) };
     let Some(time) = time.strip_suffix('Z') else { return false };
     let (clock, fraction) = time.split_once('.').unwrap_or((time, "0"));
