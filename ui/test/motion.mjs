@@ -569,11 +569,15 @@ try {
     }, ctx);
 
     await runPair(`draft-proofread-marks (${delayMs}ms)`, 750, async (p) => {
-      await p.click('[data-a=pfrun]');
+      await p.click('#pf [data-a=pfrun]');
     }, ctx);
 
     await runPair(`draft-proofread-undo (${delayMs}ms)`, 500, async (p) => {
       await p.click('[data-a=pfall]');
+    }, ctx);
+
+    await runPair(`draft-proofread-redo (${delayMs}ms)`, 500, async (p) => {
+      await p.click('[data-a=pfredo]');
     }, ctx);
 
     await runPair(`draft-ask-change-pulse (${delayMs}ms)`, 750, async (p) => {
@@ -749,7 +753,7 @@ try {
   await w(nGl, 900);
   await h.ai({ delayMs: 500, mode: 'auto', status: 200 });
   const gelPreBusy = await nGl.locator('.gel canvas').screenshot();
-  await nGl.click('[data-a=pfrun]');
+  await nGl.click('#pf [data-a=pfrun]');
   await w(nGl, 250);
   const gelBusy = await nGl.locator('.gel canvas').screenshot();
   assert((await pngDiffCount(gelPreBusy, gelBusy)) > 50, 'gel did not react to busy state');

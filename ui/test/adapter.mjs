@@ -166,37 +166,37 @@ try {
   const pAi = await h.open({ wait: '.write', hash: '#drafts', allowConsoleError: true });
   await w(pAi, 300);
   await h.ai({ delayMs: 20, status: 429, error: 'rate_limited' });
-  await pAi.click('[data-a=pfrun]');
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 300);
   assert.match(await pAi.locator('#toast').innerText(), /Too many requests at Anthropic/);
 
   await h.ai({ delayMs: 20, status: 503, error: 'unreachable' });
-  await pAi.click('[data-a=pfrun]');
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 300);
   assert.match(await pAi.locator('#toast').innerText(), /Anthropic cannot be reached/);
 
   await h.ai({ delayMs: 800, status: 200 });
-  await pAi.click('[data-a=pfrun]');
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 150);
   await pAi.click('[data-a=pfstop]');
   await w(pAi, 200);
   assert.equal(await pAi.inputValue('#post'), 'It was a eror here.\n\nSecond line.');
 
   await h.ai({ delayMs: 20, status: 402, error: 'no_credit' });
-  await pAi.click('[data-a=pfrun]');
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 300);
   assert.match(await pAi.locator('.ks').innerText(), /no credit left/);
   await pAi.click('[data-a=kclose]');
 
   await h.ai({ delayMs: 20, status: 422, error: 'bad_key' });
-  await pAi.click('[data-a=pfrun]');
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 300);
   assert.match(await pAi.locator('.ks').innerText(), /does not accept your key any more/);
   await pAi.click('[data-a=kclose]');
   assert((await h.state()).ai, 'stored key must stay stored on bad_key/no_credit errors');
 
   await h.ai({ delayMs: 20, status: 409, error: 'no_key' });
-  await pAi.click('[data-a=pfrun]');
+  await pAi.click('#pf [data-a=pfrun]');
   await w(pAi, 300);
   assert.match(await pAi.locator('.ks').innerText(), /Proofread needs an AI key/);
   await pAi.click('[data-a=kclose]');

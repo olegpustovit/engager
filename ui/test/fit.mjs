@@ -57,7 +57,7 @@ try {
     });
     await w(p, 250);
     await see('open');
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await p.waitForSelector('#pfn', { timeout: 5000 });
     await see('fixes');
     await p.evaluate(() => {

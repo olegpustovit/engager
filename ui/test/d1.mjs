@@ -58,7 +58,7 @@ try {
   assert((await h.state()).files.length >= 1, 'file should be uploaded to /api/files');
 
   await h.ai({ delayMs: 250, mode: 'auto', status: 200 });
-  await p.click('[data-a=pfrun]');
+  await p.click('#pf [data-a=pfrun]');
   await w(p, 100);
   assert((await p.locator('#pf').innerText()).includes('Proofreading'));
   await p.waitForSelector('#pfn', { timeout: 5000 });
@@ -72,7 +72,7 @@ try {
   await w(p, 300);
   assert.equal(await p.inputValue('#post'), text);
 
-  await p.click('[data-a=pfrun]');
+  await p.click('[data-a=pfredo]');
   await p.waitForSelector('#pfn', { timeout: 5000 });
   assert.equal(await p.locator('#mir .fx').count(), 2);
   assert(await p.locator('#post').isVisible());

@@ -29,7 +29,7 @@ try {
   await w(p, 500);
 
   // 1. Switch drafts while Proofread is in flight -> other draft stays editable; finishes in background for draft 1
-  await p.click('[data-a=pfrun]');
+  await p.click('#pf [data-a=pfrun]');
   await w(p, 100);
   await p.locator('#dl .r').nth(2).click();
   await w(p, 200);
@@ -45,10 +45,10 @@ try {
   assert.match(await p.inputValue('#post'), /an error/);
   await p.click('[data-a=pfall]');
   await w(p, 200);
-  await p.focus('[data-a=pfrun]');
+  await p.focus('[data-a=pfredo]');
   await p.keyboard.press('Enter');
   await w(p, 200);
-  assert.equal(await foc(p), 'pfmarks');
+  assert.equal(await foc(p), 'pfgo');
 
   const dA1 = (await h.state()).docs['drafts/a1'];
   await h.mutate({

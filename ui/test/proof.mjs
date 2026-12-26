@@ -12,7 +12,7 @@ const to = async (p, n) => {
 };
 const val = (p, s = '#reply') => p.locator(s).inputValue();
 const run = async (p) => {
-  await p.click('[data-a=pfrun]');
+  await p.click('#pf [data-a=pfrun]');
   await p.waitForSelector('#pfn,.pf .fine', { timeout: 6000 });
 };
 const marks = (p) => p.locator('#mir .fx').allTextContents();
@@ -78,24 +78,27 @@ const T = {
     assert(c.y + c.height <= b.y || c.y >= b.y + b.height, 'the card covers the word');
     assert(/teh.*the.*Spelling.*Two letters/.test(await p.locator('#fix').textContent()));
 
-    await p.mouse.move(c.x + c.width - 40, c.y + c.height / 2, { steps: 8 });
+    await p.mouse.move(c.x + c.width - 40, c.y + 18, { steps: 8 });
     await w(p, 350);
     assert(await p.locator('#fix').isVisible(), 'the card left before it was reached');
-    await p.click('#fix button');
+    await p.click('#fix .fxu');
     await w(p, 200);
     assert(/ and teh first/.test(await val(p)));
     assert(/Kept as you wrote it/.test(await p.locator('#fix').textContent()));
-    await p.click('#fix button');
+    await p.click('#fix .fxu');
     await w(p, 200);
     assert(/ and the first/.test(await val(p)));
     assert.equal((await marks(p)).length, 5);
 
+    await p.mouse.move(5, 5);
+    await w(p, 300);
     await hover(p, 1);
     await w(p, 200);
-    await p.click('#fix button');
+    await p.click('#fix .fxu');
     await w(p, 200);
     await p.mouse.move(5, 5);
-    await w(p, 400);
+    await w(p, 150);
+    assert(!(await p.locator('#fix').isVisible()), 'the card goes with the pointer');
     assert.deepEqual(await marks(p), ['separate', 'because', 'an', 'yours?']);
     await p.click('[data-a=pfall]');
     await w(p, 300);
@@ -106,7 +109,27 @@ const T = {
     assert.deepEqual(dAfterAll.proof.kept, [['teh', 'the']], 'Undo all preserves kept');
     assert(typeof dAfterAll.proof.at === 'string' && dAfterAll.proof.at > d.proof.at, 'Undo all gets a fresh proof.at');
 
+    // Free Put back from memory (no new AI call), advances proof.at on server
+    assert(/Fixes undone/.test(await p.locator('#pf').textContent()));
+    assert.equal(await p.locator('[data-a=pfrun]:visible').count(), 0, 'nothing that costs money stands here');
+    await p.evaluate(() => { window.__n = 0; const f = AI.proof; AI.proof = (...a) => { window.__n++; return f(...a); }; });
+    await p.click('[data-a=pfredo]');
+    await w(p, 250);
+    assert.deepEqual(await marks(p), ['separate', 'because', 'an', 'yours?']);
+    assert(await lies(p));
+    assert.equal(await p.evaluate(() => window.__n), 0);
+    const dAfterRedo = await D(id(2));
+    assert(dAfterRedo.proof.at > dAfterAll.proof.at, 'Put back gets a fresh proof.at');
+    await p.click('[data-a=pfall]');
+    await w(p, 250);
+
     // A word that was put back is not corrected again
+    const baseAfterAll = await val(p);
+    await h.ai({ mode: 'map', status: 200, delayMs: 40, answers: { ...answers, [baseAfterAll + ' ']: { text: answers[baseAfterAll].text + ' ', notes: answers[baseAfterAll].notes } } });
+    await p.locator('#reply').click();
+    await p.keyboard.press('Control+End');
+    await p.keyboard.type(' ');
+    await w(p, 100);
     await run(p);
     assert.equal((await marks(p)).length, 4);
     assert(/ teh /.test(await val(p)));
@@ -141,14 +164,13 @@ const T = {
     await q.close();
     await w(p, 150);
     assert.equal(await clip(p), await val(p));
-    assert.equal((await marks(p)).length, 0, 'copying accepts the fixes');
+    assert.equal((await marks(p)).length, 4, 'marks stay after copying');
+    await p.click('#cmp');
+    assert.equal((await marks(p)).length, 0, 'one kind of marking');
+    assert.equal(await p.evaluate(() => getComputedStyle(document.querySelector('#mir')).visibility), 'hidden');
     await p.click('#pfn');
     assert.equal((await marks(p)).length, 4);
-    assert.equal(await p.locator('#cmp').isVisible(), false);
-    await p.click('#pfn');
-    await p.click('#cmp');
-    assert.equal((await marks(p)).length, 0);
-    assert.equal(await p.evaluate(() => getComputedStyle(document.querySelector('#mir')).visibility), 'hidden');
+    assert(/1 of 4/.test(await p.locator('#fix').textContent()));
     return p;
   },
 
@@ -171,7 +193,7 @@ const T = {
     const p = await open({ key: 1, delayMs: 350 });
     await w(p, 300);
     await to(p, 'Jonas');
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await p.locator('#reply').click();
     await p.keyboard.press('Control+End');
     await p.keyboard.type(' And hello.', { delay: 20 });
@@ -186,7 +208,7 @@ const T = {
 
     await to(p, 'Priya');
     const b = await val(p);
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await to(p, 'Mira');
     const m = await val(p);
     await w(p, 700);
@@ -197,7 +219,7 @@ const T = {
 
     // stopping leaves the text alone
     await to(p, 'Mira');
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await p.click('[data-a=pfstop]');
     await w(p, 600);
     assert.equal(await val(p), m);
@@ -217,7 +239,7 @@ const T = {
     await p.locator('#reply').click();
     await p.keyboard.press('Control+End');
     await p.keyboard.type(' My own wrods.');
-    assert(await p.locator('.pf .hot').isVisible());
+    assert(await p.locator('.pf .pfb').isVisible());
     return p;
   },
 
@@ -227,15 +249,19 @@ const T = {
     await to(p, 'Jonas');
     await p.keyboard.press('p');
     await p.waitForSelector('#pfn', { timeout: 6000 });
-    await p.locator('#pfn').focus();
     await p.keyboard.press('Tab');
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'pfn', 'the count is the next stop');
+    await p.keyboard.press('Enter');
     assert(await p.evaluate(() => document.activeElement.matches('.fx')));
-    assert(await p.locator('#fix').isVisible());
+    assert(/1 of 5/.test(await p.locator('#fix').textContent()));
+    await p.keyboard.press('ArrowLeft');
+    assert(/1 of 5/.test(await p.locator('#fix').textContent()));
     await p.keyboard.press('ArrowRight');
     assert(/teh/.test(await p.locator('#fix').textContent()));
     await p.keyboard.press('Enter');
     await w(p, 200);
     assert(/ teh /.test(await val(p)));
+    assert(/2 of 4/.test(await p.locator('#fix').textContent()));
     assert(/because/.test(await p.evaluate(() => document.activeElement.textContent)));
     await p.keyboard.press('Escape');
     assert.equal(await p.evaluate(() => document.activeElement.id), 'pfn');
@@ -247,7 +273,7 @@ const T = {
     const p = await open({ key: 1, touch: true, w: 390, h: 844 });
     await w(p, 400);
     await to(p, 'Jonas');
-    await p.locator('[data-a=pfrun]').tap();
+    await p.locator('#pf [data-a=pfrun]').tap();
     await p.waitForSelector('#pfn', { timeout: 6000 });
     await w(p, 700);
     const b = await p.locator('#mir .fx').nth(1).boundingBox();
@@ -257,7 +283,15 @@ const T = {
     assert.notEqual(await p.evaluate(() => document.activeElement.id), 'reply', 'the keyboard opened');
     const c = await p.locator('#fix').boundingBox();
     assert(c.x >= 0 && c.x + c.width <= 390);
-    await p.locator('#fix button').tap();
+    assert(/2 of 5/.test(await p.locator('#fix').textContent()));
+    for (const s of ['pfprev', 'pfnext']) {
+      const sb = await p.locator('[data-a=' + s + ']').boundingBox();
+      assert(sb.width >= 44 && sb.height >= 44, s + ' touch target too small');
+    }
+    await p.locator('[data-a=pfnext]').tap();
+    assert(/3 of 5/.test(await p.locator('#fix').textContent()));
+    await p.locator('[data-a=pfprev]').tap();
+    await p.locator('#fix .fxu').tap();
     await w(p, 200);
     assert(/ teh /.test(await val(p)));
     const small = await p.evaluate(() => [...document.querySelectorAll('#pf button')].map((e) => e.offsetHeight + 8).every((h) => h >= 44));
@@ -276,7 +310,7 @@ const T = {
       if (r.url().includes('/api/')) sent.push({ url: r.url(), method: r.method(), body: r.postData() || '' });
     });
 
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await p.waitForSelector('.ks');
     assert.equal(await p.evaluate(() => document.activeElement.id), 'kin');
     assert.equal(await p.locator('#kin').getAttribute('type'), 'password');
@@ -345,11 +379,11 @@ const T = {
     const p = await open({ key: 0 });
     await w(p, 300);
     await to(p, 'Jonas');
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await p.keyboard.press('Escape');
     assert.equal(await p.locator('.ks').count(), 0);
     assert(await p.locator('#copy').isVisible());
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await to(p, 'Mira');
     assert.equal(await p.locator('.ks').count(), 0);
     assert.equal(
@@ -372,7 +406,7 @@ const T = {
       await w(p, 300);
       await to(p, 'Jonas');
       const v = await val(p);
-      await p.click('[data-a=pfrun]');
+      await p.click('#pf [data-a=pfrun]');
       await w(p, 400);
       const s = await p.evaluate(() => (document.querySelector('.ks') || document.querySelector('#slot')).textContent);
       assert(re.test(s), code + ': ' + s);
@@ -380,6 +414,147 @@ const T = {
       assert((await h.state()).ai, 'stored key must remain stored on ' + code);
       await p.context().close();
     }
+  },
+
+  async place() {
+    for (const [W, H, q] of [[1440, 736], [1920, 1080], [390, 844, 1]]) {
+      const p = await open({ key: 1, w: W, h: H, touch: !!q });
+      await w(p, 300);
+      const look = async (l, n) => {
+        for (let i = 0; i < n; i++) {
+          for (const k of q ? [true] : [false, true]) {
+            const r = await p.evaluate(([i, k]) => {
+              Proof.hide();
+              document.activeElement?.blur?.();
+              const m = document.querySelectorAll('#mir .fx')[i], f = document.querySelector('#reply,#post');
+              f.scrollTop = Math.max(0, m.offsetTop - 60);
+              if (k) m.focus({ preventScroll: true });
+              return new Promise((res) => setTimeout(() => {
+                const b = m.getBoundingClientRect();
+                if (!k) document.querySelector('#reply,#post').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
+                setTimeout(() => {
+                  const c = document.querySelector('#fix'), x = c.getBoundingClientRect(), v = f.getBoundingClientRect();
+                  const hit = [...document.querySelectorAll('#mir .fx')]
+                    .flatMap((e) => [...e.getClientRects()].map((r) => [e.textContent, r]))
+                    .filter(([, r]) => r.bottom > v.top + 2 && r.top < v.bottom - 2 && r.left < x.right && r.right > x.left && r.top < x.bottom && r.bottom > x.top)
+                    .map((x) => x[0]);
+                  res({ on: !c.hidden, hit, w: Math.round(x.width), h: Math.round(x.height), out: x.left < 0 || x.right > innerWidth || x.top < 0 || x.bottom > innerHeight });
+                }, 130);
+              }, 60));
+            }, [i, k]);
+            assert(r.on && !r.out && !r.hit.length && r.w <= 300, W + ' ' + l + ' ' + i + ' ' + k + ' ' + JSON.stringify(r));
+          }
+        }
+      };
+      for (const [n, c] of [['Jonas', 5], ['Priya', 3], ['Build', 4]]) {
+        await to(p, n);
+        await run(p);
+        await w(p, 300);
+        await look(n, c);
+      }
+      await p.evaluate(() => { show('drafts'); pick('p1'); });
+      await w(p, 400);
+      await run(p);
+      await w(p, 300);
+      await look('p1', 9);
+      await p.context().close();
+    }
+  },
+
+  async again() {
+    const p = await open({ key: 1 });
+    await w(p, 300);
+    await to(p, 'Jonas');
+    await run(p);
+    const box = (s) => p.locator(s).evaluate((e) => [e.getBoundingClientRect().left, e.getBoundingClientRect().right].map(Math.round));
+    const a = await box('[data-a=pfall]');
+    assert.equal(await p.locator('#pfa').isVisible(), false);
+    await p.locator('#reply').click();
+    await p.keyboard.press('Control+End');
+    await p.keyboard.type(' More.');
+    await w(p, 300);
+    assert.deepEqual(await box('[data-a=pfall]'), a, 'Undo all stays');
+    assert.equal(await p.locator('#pf [data-a=pfrun]').count(), 0);
+    const b = await box('#pfa');
+    assert(b[0] > a[1] + 40, 'the new check stands apart');
+    await p.evaluate(() => { window.__n = 0; const f = AI.proof; AI.proof = (...a) => { window.__n++; return f(...a); }; });
+    await p.locator('[data-a=pfall]').dblclick();
+    await w(p, 250);
+    assert(/Fixes undone/.test(await p.locator('#pf').textContent()));
+    assert.equal(await p.evaluate(() => window.__n), 0);
+    return p;
+  },
+
+  async learn() {
+    const p = await open({ key: 1 });
+    await w(p, 300);
+    await to(p, 'Jonas');
+    await run(p);
+    await to(p, 'Priya');
+    await run(p);
+    await p.locator('#reply').click();
+    await p.keyboard.press('Control+End');
+    await p.keyboard.type(' Mine.');
+    await w(p, 900);
+    await p.evaluate(() => show('guide'));
+    await w(p, 300);
+    const t = await p.locator('.heard').innerText();
+    assert(!/Jonas/.test(t), 'only Proofread changed it');
+    assert(/Priya/.test(t));
+    assert.equal((await p.locator('.heard li', { hasText: 'Priya' }).locator('ins').allTextContents()).join().trim().includes('half-finished'), false);
+    return p;
+  },
+
+  async now() {
+    for (const k of ['p', 'c']) {
+      const p = await open({ key: 1 });
+      await p.keyboard.press(k);
+      await w(p, 500);
+      assert(k === 'p' ? /Proofreading|Nothing|fix/.test(await p.locator('#pf').textContent()) : await p.locator('#copy.did').count(), k + ' right after opening');
+      await p.context().close();
+    }
+    const p = await open({ key: 1 });
+    await w(p, 300);
+    await p.keyboard.press('j');
+    await p.keyboard.press('c');
+    await w(p, 300);
+    assert.equal(await p.locator('#copy.did').count(), 1);
+    return p;
+  },
+
+  async copied() {
+    const p = await open({ key: 1 });
+    await w(p, 300);
+    await p.evaluate(() => { show('drafts'); pick('p2'); });
+    await p.locator('#post').blur();
+    await w(p, 300);
+    const wd = () => p.locator('#dcopy').evaluate((e) => e.offsetWidth);
+    const a = await wd();
+    const [q] = await Promise.all([p.context().waitForEvent('page'), p.keyboard.press('c')]);
+    await q.close();
+    await w(p, 400);
+    assert.equal(await p.locator('#dcopy.did').count(), 1);
+    assert.equal(await p.locator('#dcopy .lab>span').nth(1).evaluate((e) => getComputedStyle(e).visibility), 'visible');
+    assert.equal(await wd(), a, 'the button keeps its width');
+    assert.equal(await p.locator('#pfs').textContent(), 'Copied');
+    assert.equal(await clip(p), await val(p, '#post'));
+    await p.locator('#post').click();
+    await p.keyboard.type('c');
+    assert.equal(await p.locator('#dcopy.did').count(), 0);
+    return p;
+  },
+
+  async names() {
+    const p = await open({ key: 0 });
+    assert.deepEqual(
+      await p.evaluate(() => ['claude-sonnet-5-6', 'anthropic/claude-sonnet-5-6', 'claude-3-5-haiku-20241022', 'claude-opus-4-20250514', 'gpt-5.4-mini', 'gpt-5.4', 'gpt-4o', 'o4-mini', 'openrouter/auto'].map((x) => AI.label(x, [x]))),
+      ['Claude Sonnet 5.6', 'Claude Sonnet 5.6', 'Claude Haiku 3.5', 'Claude Opus 4', 'GPT-5.4 mini', 'GPT-5.4', 'GPT-4o', 'o4-mini', 'openrouter/auto'],
+    );
+    assert.deepEqual(
+      await p.evaluate(() => ['claude-opus-4-20250514', 'claude-opus-4-20250601'].map((x, i, a) => AI.label(x, a))),
+      ['claude-opus-4-20250514', 'claude-opus-4-20250601'],
+    );
+    return p;
   },
 
   async drafts() {
@@ -445,7 +620,7 @@ const T = {
         );
       await to(p, 'Jonas');
       const a = await at();
-      await p.click('[data-a=pfrun]');
+      await p.click('#pf [data-a=pfrun]');
       for (let i = 0; i < 6; i++) {
         await w(p, 150);
         assert.equal(await at(), a);
@@ -486,7 +661,7 @@ const T = {
 
     // 1. Wrong line count -> refused, text unchanged
     await h.ai({ mode: 'fixed', fixedText: JSON.stringify({ lines: ['Too', 'many', 'lines'], notes: [] }), status: 200 });
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await w(p, 350);
     assert.equal(await val(p), orig);
     assert.match(await p.locator('#slot').textContent(), /No useful answer/);
@@ -541,7 +716,7 @@ const T = {
     await p.keyboard.press('Control+End');
     await p.keyboard.type(' This is teh end.');
     // Immediately press Proofread BEFORE 700ms debounce timer fires!
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await p.waitForSelector('#pfn', { timeout: 6000 });
     await w(p, 250);
     assert.equal((await D(id(1, 'linkedin'))).reply, baseText + ' This is the end.');
@@ -552,8 +727,7 @@ const T = {
     await p.keyboard.press('Control+End');
     await p.keyboard.type(' More.');
     // Immediately open the mark and click Undo BEFORE 700ms debounce fires!
-    await p.locator('#pfn').focus();
-    await p.keyboard.press('Tab');
+    await p.click('#pfn');
     await p.waitForSelector('#fix:not([hidden])', { timeout: 3000 });
     await p.click('[data-a=pfback]');
     await w(p, 350);
@@ -576,31 +750,18 @@ const T = {
     assert(afterUndo.proof && Array.isArray(afterUndo.proof.fixes) && afterUndo.proof.fixes.length === 0, 'Undo all keeps proof object with empty fixes');
     assert(afterUndo.proof.at > afterAgain.proof.at, 'Undo all must advance proof.at');
 
-    // C. Clock going backwards -> proof.at is still strictly greater than previous proof.at!
+    // C. Clock going backwards -> Put back (pfredo) still sends strictly greater proof.at + proof_base!
     const tBeforeClock = (await D(id(1, 'linkedin'))).proof.at;
     await p.evaluate(() => {
       const origNow = Date.now;
       window.__origNow = origNow;
       Date.now = () => origNow() - 60_000; // clock jumped 1 minute backwards!
     });
-    const edited2 = baseText + ' This is teh end. More.';
-    await h.ai({
-      mode: 'map',
-      status: 200,
-      delayMs: 40,
-      answers: {
-        ...answers,
-        [edited2]: {
-          text: baseText + ' This is the end. More.',
-          notes: [{ was: 'teh', now: 'the', kind: 'spelling', why: 'Typo' }],
-        },
-      },
-    });
-    await p.click('[data-a=pfrun]');
+    await p.click('[data-a=pfredo]');
     await p.waitForSelector('#pfn', { timeout: 6000 });
     await w(p, 250);
     const tAfterBackClock = (await D(id(1, 'linkedin'))).proof.at;
-    assert(tAfterBackClock > tBeforeClock, `proof.at must be strictly later even when clock goes backwards: ${tAfterBackClock} <= ${tBeforeClock}`);
+    assert(tAfterBackClock > tBeforeClock, `proof.at must be strictly later on Put back even when clock goes backwards: ${tAfterBackClock} <= ${tBeforeClock}`);
     await p.evaluate(() => { Date.now = window.__origNow; });
 
     // D. Agent changes text between base and proofread save -> 409 proof_conflict, page loads stored doc and informs user
@@ -617,7 +778,7 @@ const T = {
       await route.continue();
     });
     const revBefore = (await h.state()).rev;
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await w(p, 900);
     await p.unroute('**/api/docs/targets/*');
     assert.equal((await D(id(2))).draft, 'Brand new agent draft arrived mid-proofread.');
@@ -672,7 +833,7 @@ const T = {
     await p.keyboard.press('Control+End');
     await p.keyboard.type(' Offline typed.');
     await h.offline(true);
-    await p.click('[data-a=pfrun]');
+    await p.click('#pf [data-a=pfrun]');
     await w(p, 400);
     assert.equal(await p.locator('#pf .now').count(), 0, 'Proofread must not start when flush fails offline');
     assert((await val(p)).endsWith(' Offline typed.'), 'offline text must stay in editor');
