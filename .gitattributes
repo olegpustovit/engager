@@ -1,0 +1,4 @@
+# Built from ui/ by mote ui and mote sql.
+web/** linguist-generated
+src/ui.rs linguist-generated
+src/db.rs linguist-generated
