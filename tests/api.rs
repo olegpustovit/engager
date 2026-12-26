@@ -541,7 +541,11 @@ fn target(answer: &Answer) -> &str {
 }
 
 fn synced_target<'a>(sync: &'a Answer, id: &str) -> &'a str {
-    let mut target = None;
+    synced_document(sync, "targets", id)
+}
+
+fn synced_document<'a>(sync: &'a Answer, document_kind: &str, id: &str) -> &'a str {
+    let mut document = None;
     j::array(nested(&sync.body, "docs").as_bytes(), |doc| {
         let Val::Raw(tuple) = doc else { return false };
         let mut fields = Vec::new();
@@ -551,15 +555,15 @@ fn synced_target<'a>(sync: &'a Answer, id: &str) -> &'a str {
         })
         .unwrap();
         if let [Val::Str(kind), Val::Str(found), Val::Raw(body)] = fields.as_slice()
-            && kind == "targets"
+            && kind == document_kind
             && found == id
         {
-            assert!(target.replace(*body).is_none());
+            assert!(document.replace(*body).is_none());
         }
         true
     })
     .unwrap();
-    target.unwrap_or_else(|| panic!("No synced target {id}"))
+    document.unwrap_or_else(|| panic!("No synced document {document_kind}/{id}"))
 }
 
 fn quoted(text: &str) -> String {
@@ -1515,6 +1519,7 @@ fn serial_proofread_replaces_metadata_validates_limits_and_clears_on_agent_chang
     assert_eq!(string(nested(tool_data(&redraft), "draft"), "text"), "A new take.");
     let sync = app.sync(&alice, 0);
     assert!(sync.body.contains(r#""proof": null"#));
+    assert!(!synced_document(&sync, "drafts", &id).contains(r#""mine""#));
     let hist = call("list_edits", &format!(r#"{{"kind":"post","id":"{id}"}}"#));
     let rows = objects(tool_data(&hist), "versions");
     assert_eq!(rows.iter().map(|r| string(r, "who")).collect::<Vec<_>>(), ["ai", "proofread", "proofread"]);
@@ -2045,4 +2050,161 @@ exit "$result"
         assert!(String::from_utf8_lossy(&run.stderr).contains(message), "{:?}", run);
         assert_eq!(std::fs::read_to_string(cwd.join("results")).unwrap(), expected_requests);
     }
+}
+
+#[test]
+fn serial_draft_changes_preserve_ai_undo_and_limit_set_aside_wording() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Writer");
+    let call = |tool: &str, args: &str| app.call(&token, tool, args).ok(200);
+    let saved =
+        call("save_draft", r#"{"platform":"x","text":"The observatory opens on Tuesdays.","note":"Check the hours."}"#);
+    let saved = nested(tool_data(&saved), "draft");
+    let id = string(saved, "id");
+    let path = format!("drafts/{id}");
+    let document = |sync: &Answer| synced_document(sync, "drafts", &id).to_owned();
+    let initial = document(&app.sync(&alice, 0));
+    let initial_ai = nested(&initial, "ai");
+    assert_eq!(string(initial_ai, "text"), "The observatory opens on Tuesdays.");
+    assert_eq!(string(initial_ai, "by"), "Writer");
+    assert_eq!(string(initial_ai, "at"), string(&initial, "created"));
+    let seen = "2026-12-26T00:00:00.001Z";
+    let mine = (0..10).map(|i| quoted(&format!("Version {i}"))).collect::<Vec<_>>().join(",");
+    app.doc("PATCH", &path, &alice, &format!(r#"{{"text":"Version 3","edited":true,"updated":"{seen}","mine":[{mine}],"fb":{{"post":["Be specific"],"note":"Mention the time."}}}}"#)).ok(200);
+    let change =
+        |seen: &str, text: &str| call("save_draft", &format!(r#"{{"id":"{id}","seen":"{seen}","text":"{text}"}}"#));
+    let changed = change(seen, "The doors open on Tuesday evening.");
+    let after = document(&app.sync(&alice, 0));
+    assert_eq!(string(nested(&after, "ai"), "text"), "The doors open on Tuesday evening.");
+    assert_eq!(nested(nested(&after, "was"), "ai"), initial_ai);
+    assert_eq!(
+        nested(&after, "mine"),
+        r#"["Version 3", "Version 0", "Version 1", "Version 2", "Version 4", "Version 5", "Version 6", "Version 7"]"#
+    );
+    assert_eq!(string(nested(&after, "fb"), "note"), "Mention the time.");
+    let next = change(&string(nested(tool_data(&changed), "draft"), "updated"), "Tuesday evening at the observatory.");
+    let again = document(&app.sync(&alice, 0));
+    assert_eq!(nested(nested(&again, "was"), "ai"), initial_ai);
+    assert_eq!(string(nested(&again, "was"), "text"), "Version 3");
+    assert_eq!(nested(&again, "mine"), nested(&after, "mine"));
+
+    let long = "🌿".repeat(7_500);
+    let older = format!("{long}!");
+    let seen = string(nested(tool_data(&next), "draft"), "updated");
+    app.doc("PATCH", &path, &alice, &format!(r#"{{"text":{},"mine":[{}],"was":null}}"#, quoted(&long), quoted(&older)))
+        .ok(200);
+    change(&seen, "The dome opens after sunset.");
+    let after = document(&app.sync(&alice, 0));
+    assert_eq!(nested(&after, "mine"), format!("[{}]", quoted(&long)));
+}
+
+#[test]
+fn serial_dropped_drafts_are_visible_only_in_feedback_tools() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let bob = db.account(2);
+    let (_, token, _) = connect_agent(&app, &alice, "Writer");
+    let (_, other, _) = connect_agent(&app, &bob, "Writer");
+    let call = |tool: &str, args: &str| app.call(&token, tool, args).ok(200);
+    let save = |words: &str| {
+        let response =
+            call("save_draft", &format!(r#"{{"platform":"x","text":{},"note":"An agent note."}}"#, quoted(words)));
+        string(nested(tool_data(&response), "draft"), "id")
+    };
+    let sample = "The field guide maps mushrooms by season.";
+    let dropped = save(sample);
+    let posted = save("Last winter we built a small cedar bench.");
+    let rewritten = save("A telescope tracks planets across the night sky.");
+    let silent = save("Clay tiles keep a courtyard cool.");
+    let patch = |id: &str, json: &str| app.doc("PATCH", &format!("drafts/{id}"), &alice, json).ok(200);
+    patch(
+        &dropped,
+        r#"{"dropped":"2026-12-26T00:03:00.000Z","fb":{"post":["Wrong topic"],"note":"Please leave fungi out."},"learned":false}"#,
+    );
+    patch(&silent, r#"{"dropped":"2026-12-26T00:02:00.000Z"}"#);
+    let user_words = "From the roof, I could finally see Saturn. ".repeat(26);
+    patch(&rewritten, &format!(r#"{{"text":{},"edited":true}}"#, quoted(&user_words)));
+    call("mark_posted", &format!(r#"{{"id":"{posted}"}}"#));
+    patch(&posted, r#"{"fb":{"post":["Keep this"],"note":"The detail helps."}}"#);
+    patch(&dropped, r#"{"dropped":null}"#);
+    assert!(call("list_drafts", "{}").body.contains(&dropped));
+    patch(&dropped, r#"{"dropped":"2026-12-26T00:04:00.000Z"}"#);
+    for status in ["draft", "posted", "unlinked"] {
+        assert!(!call("list_drafts", &format!(r#"{{"status":"{status}"}}"#)).body.contains(&dropped));
+    }
+    let listed = call("list_drafts", r#"{"status":"dropped"}"#);
+    let rows = objects(tool_data(&listed), "drafts");
+    assert_eq!(rows.iter().map(|row| string(row, "id")).collect::<Vec<_>>(), [dropped.as_str(), silent.as_str()]);
+    assert_eq!(nested(rows[0], "reasons"), r#"["Wrong topic"]"#);
+    assert_eq!(string(rows[0], "user_note"), "Please leave fungi out.");
+    for (tool, args) in [
+        ("mark_posted", format!(r#"{{"id":"{dropped}"}}"#)),
+        ("save_draft", format!(r#"{{"id":"{dropped}","text":"Another draft."}}"#)),
+    ] {
+        assert!(call(tool, &args).body.contains("The user deleted this draft. Write a new one."));
+    }
+    let twin = call("save_draft", &format!(r#"{{"platform":"x","text":{}}}"#, quoted(sample)));
+    for text in ["deleted almost the same draft", "Wrong topic", "Please leave fungi out."] {
+        assert!(twin.body.contains(text), "{}", twin.body);
+    }
+    let check = call(
+        "reconcile_drafts",
+        &format!(r#"{{"published":[{{"url":"https://x.com/sky/status/52","text":{}}}]}}"#, quoted(sample)),
+    );
+    assert_eq!(nested(tool_data(&check), "moved"), "[]");
+    assert_eq!(nested(tool_data(&check), "no_draft"), r#"["https://x.com/sky/status/52"]"#);
+    let edits = call("list_edits", r#"{"kind":"post","include_learned":false}"#);
+    let rows = objects(tool_data(&edits), "edits");
+    let row = |id: &str| rows.iter().copied().find(|row| string(row, "id") == id).unwrap();
+    for (id, status, note, reasons) in [
+        (&rewritten, "draft", None, "[]"),
+        (&posted, "posted", Some("The detail helps."), r#"["Keep this"]"#),
+        (&dropped, "dropped", Some("Please leave fungi out."), r#"["Wrong topic"]"#),
+    ] {
+        let row = row(id);
+        assert_eq!(string(row, "status"), status);
+        match note {
+            Some(note) => assert_eq!(string(row, "note"), note),
+            None => assert!(matches!(field(row, "note"), Val::Null)),
+        }
+        assert_eq!(string(row, "agent_note"), "An agent note.");
+        assert_eq!(nested(row, "post_reasons"), reasons);
+        assert_eq!(nested(row, "skip_reasons"), "[]");
+    }
+    assert!(matches!(field(row(&dropped), "user_text"), Val::Null));
+    assert_eq!(string(row(&silent), "status"), "dropped");
+    let guide_args = r#"{"skill":"write-posts"}"#;
+    let read_guide = || {
+        let answer = call("get_guide", guide_args);
+        string(objects(nested(&answer.body, "result"), "content")[0], "text")
+    };
+    let guide = read_guide();
+    for (id, status) in [(&dropped, "dropped"), (&posted, "posted"), (&rewritten, "draft")] {
+        assert!(guide.contains(&format!("{id} ({status})")), "{guide}");
+    }
+    assert!(guide.contains("[truncated]") && guide.contains("A telescope tracks planets"));
+    assert!(!guide.contains(&silent) && !guide.contains(&user_words));
+    for (tool, args) in [("list_drafts", r#"{"status":"dropped"}"#), ("get_guide", guide_args), ("list_edits", "{}")] {
+        assert!(!app.call(&other, tool, args).ok(200).body.contains(&dropped));
+    }
+    let unknown = call("save_lessons", r#"{"learned":["missing"]}"#);
+    assert!(unknown.body.contains("list_targets") && unknown.body.contains("list_edits"));
+    let learned = call("save_lessons", &format!(r#"{{"learned":["{dropped}","{posted}","{rewritten}","{silent}"]}}"#));
+    assert!(matches!(field(tool_data(&learned), "learned"), Val::Num("4")));
+    assert_eq!(nested(tool_data(&call("list_edits", r#"{"kind":"post","include_learned":false}"#)), "edits"), "[]");
+    let guide = read_guide();
+    assert!(guide.contains("## New feedback\n\nNone."));
+    patch(&dropped, r#"{"edited":true}"#);
+    let refused = call("delete_draft", &format!(r#"{{"id":"{dropped}"}}"#));
+    assert!(tool_error(&refused).contains("only if they asked"));
+    let deleted = call("delete_draft", &format!(r#"{{"id":"{dropped}","user_asked":true}}"#));
+    assert_eq!(string(tool_data(&deleted), "deleted"), dropped);
+    assert!(!call("list_edits", "{}").body.contains(&dropped));
+    db.sql(r#"INSERT INTO docs (owner, kind, id, body, rev)
+        SELECT 1, 'drafts', 'dropped-' || i, '{"plat":"linkedin","status":"draft","created":"2099-01-01T00:00:00.000Z","dropped":"2099-01-02T00:00:00.000Z","text":"Old draft"}', 1
+        FROM generate_series(1, 100) AS i"#);
+    assert!(call("list_drafts", "{}").body.contains(&rewritten));
 }
