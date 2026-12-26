@@ -311,7 +311,7 @@ function validateUrlField(u: unknown): boolean {
   return typeof u === "string" && /^https?:\/\//i.test(u);
 }
 
-function validateDocBody(kind: string, body: any): string | null {
+function validateDocBody(kind: string, body: any, patchOnly?: any): string | null {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return "Document body must be a JSON object.";
   }
@@ -322,7 +322,9 @@ function validateDocBody(kind: string, body: any): string | null {
     if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
     if (body.status && !["todo", "done", "skipped"].includes(body.status)) return "Invalid status.";
     if (body.day && !/^\d{4}-\d{2}-\d{2}$/.test(body.day)) return "Invalid day.";
-    if (!validateUrlField(body.url) || !validateUrlField(body.replyUrl)) return "Invalid URL.";
+    const checkUrl = !patchOnly || patchOnly.url !== undefined;
+    const checkReplyUrl = !patchOnly || patchOnly.replyUrl !== undefined;
+    if ((checkUrl && !validateUrlField(body.url)) || (checkReplyUrl && !validateUrlField(body.replyUrl))) return "Invalid URL.";
   } else if (kind === "drafts") {
     if (body.plat && body.plat !== "x" && body.plat !== "linkedin") return "Invalid platform.";
     if (body.status && !["draft", "posted"].includes(body.status)) return "Invalid status.";
@@ -665,7 +667,7 @@ const server = Bun.serve({
           return errResp(400, "invalid_body", "Patch must be a JSON object.");
         }
         const merged = jsonbNorm(deepMerge(existing.body, patch));
-        const bodyErr = validateDocBody(kind, merged);
+        const bodyErr = validateDocBody(kind, merged, patch);
         if (bodyErr) return errResp(400, "invalid_body", bodyErr);
         if (state.writeDelayMs > 0) await new Promise((r) => setTimeout(r, state.writeDelayMs));
         state.rev++;
