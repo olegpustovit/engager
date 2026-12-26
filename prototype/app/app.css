@@ -200,7 +200,7 @@ button{cursor:pointer;text-align:left}a{color:inherit}
 /* the light runs behind the actions; what can be pressed or read stands on a surface that does not change */
 .talk .gel{flex:none;min-height:78px}
 .talk .acts{gap:6px;padding:11px 12px;min-height:78px;flex-wrap:nowrap}.talk .acts:has(input){flex-wrap:wrap}.talk .acts>*{height:56px;padding:0 18px;font-size:16.5px;gap:10px}.talk .acts .last{margin-left:auto}
-.talk .acts .pale{background:#faf6fc}.talk .acts .pale:hover{background:#fff}.sheet:has(#reply:focus,#note:focus) .acts kbd{opacity:.4}
+.talk .acts .pale{background:#faf6fc}.talk .acts .pale:hover{background:#fff}/* while somebody writes, letters are text, so their keys are not offered */.sheet:has(#reply:focus,#note:focus) .acts kbd{visibility:hidden}
 .lab{display:grid}.lab>span{grid-area:1/1;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:opacity .18s,transform .3s cubic-bezier(.16,1,.3,1),visibility .18s}.lab>span+span,.did .lab>span:first-child{opacity:0;visibility:hidden;transform:translateY(8px)}.did .lab>span+span{opacity:1;visibility:visible;transform:none}.did .lab>span:first-child{transform:translateY(-8px)}
 .talk .acts [aria-disabled=true]{background:rgba(250,246,252,.6);color:#5d5570;opacity:1}
 .talk .acts .say{height:44px;padding:0 16px;border-radius:22px;background:rgba(250,246,252,.86);font-weight:500;min-width:0;white-space:normal;line-height:1.25}
@@ -221,7 +221,7 @@ button{cursor:pointer;text-align:left}a{color:inherit}
  .read{padding:6px 0 28px;--b:40px}.off{padding-top:6px;right:0}.post,.sum{font-size:17px;line-height:1.5}.read .l{font-size:18.5px}.read .xl{font-size:21px}
  .talk .sheet{border-radius:28px 28px 0 0}#whose{min-height:50px;padding:6px 14px 0 20px}#ver{gap:8px}#ver .two{--p:11px;margin-left:-6px}
  #reply,#chg{padding:4px 20px 12px;font-size:17px;--b:36px}.paper::before{left:8px;top:8px;bottom:14px}.paper{min-height:68px}#len{padding:0 20px 8px}
- .fb{padding:2px 20px 10px}.fb p{margin-bottom:6px}:is(.fb,.slot) .chips{display:grid;grid-template-columns:1fr 1fr;gap:6px}.fb .chips:has(>:nth-child(5)){grid-template-columns:repeat(3,1fr)}:is(.fb,.slot) .chips button{height:44px;padding:0 4px;font-size:14px;text-align:center;white-space:nowrap}
+ .fb{padding:2px 20px 10px}.fb p{margin-bottom:6px}:is(.fb,.slot) .chips{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-width:440px}.fb .chips:has(>:nth-child(5)){grid-template-columns:repeat(3,1fr)}:is(.fb,.slot) .chips button{height:44px;padding:0 4px;font-size:14px;text-align:center;white-space:nowrap}
  .talk .gel{min-height:72px;border-radius:0}.talk .acts{min-height:72px;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}.talk .acts>*{padding:0 13px;font-size:16px}.talk .acts .say{width:auto}
  /* little height, a keyboard or a big zoom: the page gives way first, the post keeps its lines */
  .low .talk .sheet:not(.tuck) .paper{max-height:calc(var(--vh)*.2)}.low .talk .sheet:not(.tuck):has(.cmp) .paper{max-height:calc(var(--vh)*.4)}.low .tuck .paper{max-height:58px}.low .talk .gel,.low .talk .acts{min-height:60px}.low .talk .acts{padding-block:5px}.low .talk .acts>*{height:50px}.low #whose{min-height:44px;padding-top:0}.low .who{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 14px;align-items:center}.low :is(.meta,#open){display:none}.low .tabs{gap:14px;margin:0}.low .who h2{font-size:18px}.low .fb p{display:none}.low .fb{padding-block:0 4px}
