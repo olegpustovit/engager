@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use super::{
     Doc, Result, Store, V, catalog, compare, fix,
     similarity::{alike, space, trim},
@@ -72,6 +74,25 @@ fn feedback(targets: &[Doc]) -> String {
     if lines.is_empty() { "None.".into() } else { lines.join("\n") }
 }
 
+async fn post_feedback(store: &mut Store<'_>) -> Result<String> {
+    let mut lines = String::new();
+    crate::db::agent::draft_feedback(store.db, store.owner, |row| {
+        let note = V::from(row.note.unwrap_or_default()).as_json();
+        let _ = write!(lines, "\n- {} ({}): Reasons: {}. Note: {note}", row.id, row.status, row.reasons.0);
+        for (label, words, long) in [("AI wording", row.ai, row.ai_long), ("User wording", row.mine, row.mine_long)] {
+            if let Some(words) = words {
+                let marker = if long { " [truncated]" } else { "" };
+                let _ = write!(lines, "\n  - {label}: {}{marker}", V::from(words).as_json());
+            }
+        }
+    })
+    .await?;
+    if lines.is_empty() {
+        return Ok("None.".into());
+    }
+    Ok(format!("Use list_edits with kind \"post\" and the id for the full recorded wording.\n{lines}"))
+}
+
 pub async fn get(store: &mut Store<'_>, args: &V) -> Result<V> {
     let g = current(store).await?;
     let lessons = store.list("lessons").await?;
@@ -94,10 +115,11 @@ pub async fn get(store: &mut Store<'_>, args: &V) -> Result<V> {
             g.s("voice")
         )
     } else {
+        let fb = post_feedback(store).await?;
         let own = trim(g.s("own"));
         let own = if own.is_empty() { "Not written down yet. Read a few recent posts before you write." } else { own };
         format!(
-            "# Current rules for writing posts\n\n## How the author writes posts\n\n{own}\n\n## Lessons about writing\n\n{writing}\n\n## True things about the author\n\nNever claim anything beyond these.\n\n{facts}"
+            "# Current rules for writing posts\n\n## How the author writes posts\n\n{own}\n\n## Lessons about writing\n\n{writing}\n\n## True things about the author\n\nNever claim anything beyond these.\n\n{facts}\n\n## New feedback\n\n{fb}"
         )
     };
     Ok(V::object([("guide", format!("{present}\n\n---\n\n{}", skill.text).into())]))
@@ -196,8 +218,11 @@ pub async fn lessons(store: &mut Store<'_>, args: &V) -> Result<V> {
         store.patch("lessons", lesson.s("id"), &lesson.project(&["text", "on"])).await?;
     }
     for id in learned.iter().filter_map(V::string) {
-        if !store.patch("targets", id, &V::object([("learned", true.into())])).await? {
-            return Err(fix(format!("There is no target {id}. Call list_targets for current ids.")));
+        let patch = V::object([("learned", true.into())]);
+        if !store.patch("targets", id, &patch).await? && !store.patch("drafts", id, &patch).await? {
+            return Err(fix(format!(
+                "There is no target or draft {id}. Call list_targets or list_edits for current ids."
+            )));
         }
     }
     Ok(V::object([("added", ids.into()), ("changed", change.len().into()), ("learned", learned.len().into())]))

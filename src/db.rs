@@ -277,6 +277,119 @@ ORDER BY coalesce(body->>'date', '') DESC, id DESC LIMIT $6"#;
         failed?;
         Ok(rows)
     }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn dropped_drafts(
+        db: &mut Pg,
+        owner: i64,
+        platform: Option<&str>,
+        mut row: impl FnMut(Document<'_>),
+    ) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs
+WHERE owner = $1 AND kind = 'drafts' AND body->>'dropped' IS NOT NULL
+    AND ($2::text IS NULL OR body->>'plat' = $2)
+ORDER BY body->>'dropped' DESC, id LIMIT 100"#;
+        let params = [Param::Int8(owner), platform.map_or(Param::Null, |v| Param::Text(v))];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match Document::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
+
+    pub struct DraftFeedback<'a> {
+        pub id: &'a str,
+        pub status: &'a str,
+        pub reasons: Json<'a>,
+        pub note: Option<&'a str>,
+        pub ai: Option<&'a str>,
+        pub mine: Option<&'a str>,
+        pub ai_long: bool,
+        pub mine_long: bool,
+    }
+
+    impl<'a> DraftFeedback<'a> {
+        fn read(mut r: Row<'a>) -> io::Result<Self> {
+            Ok(Self {
+                id: super::need(r.text()?, "id")?,
+                status: super::need(r.text()?, "status")?,
+                reasons: super::need(r.jsonb()?.map(Json), "reasons")?,
+                note: r.text()?,
+                ai: r.text()?,
+                mine: r.text()?,
+                ai_long: super::need(r.bool()?, "ai_long")?,
+                mine_long: super::need(r.bool()?, "mine_long")?,
+            })
+        }
+
+        /// Appends this row as a JSON object.
+        pub fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"id\":");
+            json::str(out, self.id.as_bytes());
+            out.extend_from_slice(b",\"status\":");
+            json::str(out, self.status.as_bytes());
+            out.extend_from_slice(b",\"reasons\":");
+            out.extend_from_slice(self.reasons.0.as_bytes());
+            out.extend_from_slice(b",\"note\":");
+            match self.note {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(b",\"ai\":");
+            match self.ai {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(b",\"mine\":");
+            match self.mine {
+                Some(v) => json::str(out, v.as_bytes()),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(b",\"ai_long\":");
+            out.extend_from_slice(if self.ai_long { b"true" } else { b"false" });
+            out.extend_from_slice(b",\"mine_long\":");
+            out.extend_from_slice(if self.mine_long { b"true" } else { b"false" });
+            out.push(b'}');
+        }
+    }
+
+    /// Calls `row` for each row and returns how many there were.
+    pub async fn draft_feedback(db: &mut Pg, owner: i64, mut row: impl FnMut(DraftFeedback<'_>)) -> Result<u32, Error> {
+        static SQL: &str = r#"SELECT id, CASE WHEN body->>'dropped' IS NOT NULL THEN 'dropped' ELSE body->>'status' END AS "status!",
+    coalesce(reasons.items, '[]'::jsonb) AS "reasons!", left(body#>>'{fb,note}', 500) AS "note?",
+    CASE WHEN wording.mine <> wording.ai THEN left(wording.ai, 1000) END AS "ai?",
+    CASE WHEN wording.mine <> wording.ai THEN left(wording.mine, 1000) END AS "mine?",
+    coalesce(length(wording.ai) > 1000, false) AS "ai_long!",
+    coalesce(length(wording.mine) > 1000, false) AS "mine_long!"
+FROM docs
+CROSS JOIN LATERAL (
+    SELECT body#>>'{ai,text}' AS ai, coalesce(engager_unproof(body->>'text', body->'proof'), body->>'text') AS mine OFFSET 0
+) wording
+LEFT JOIN LATERAL (
+    SELECT jsonb_agg(left(value #>> '{}', 200) ORDER BY n) AS items
+    FROM jsonb_array_elements(CASE jsonb_typeof(body#>'{fb,post}')
+        WHEN 'array' THEN body#>'{fb,post}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
+    WHERE n <= 8 AND jsonb_typeof(value) = 'string' AND value #>> '{}' ~ '[^[:space:]]'
+) reasons ON true
+WHERE owner = $1 AND kind = 'drafts' AND body->'learned' IS DISTINCT FROM 'true'::jsonb
+    AND (reasons.items IS NOT NULL OR body#>>'{fb,note}' ~ '[^[:space:]]' OR wording.mine <> wording.ai)
+ORDER BY rev DESC, greatest(body->>'dropped', body->>'updated', body->>'postedAt', body->>'created') DESC NULLS LAST, id
+LIMIT 20"#;
+        let params = [Param::Int8(owner)];
+        let mut failed = Ok(());
+        let rows = db
+            .query(SQL, &params, |r| match DraftFeedback::read(r) {
+                Ok(read) => row(read),
+                Err(e) => failed = Err(e),
+            })
+            .await?;
+        failed?;
+        Ok(rows)
+    }
 }
 
 /// Queries from `src/sql/ai.sql`.
@@ -839,7 +952,8 @@ SELECT id FROM saved";
         mut row: impl FnMut(AgentDocument<'_>),
     ) -> Result<u32, Error> {
         static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
-    CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
+    CASE WHEN kind = 'drafts' THEN engager_unproof(body->>'text', body->'proof')
+        WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
         THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2 AND id = $3"#;
         let params = [Param::Int8(owner), Param::Text(kind), Param::Text(id)];
         let mut failed = Ok(());
@@ -864,6 +978,7 @@ SELECT id FROM saved";
         static SQL: &str = r#"SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
     CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
         THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2
+    AND (kind <> 'drafts' OR body->>'dropped' IS NULL)
 ORDER BY CASE kind WHEN 'targets' THEN body->>'day' WHEN 'drafts' THEN body->>'created' WHEN 'posts' THEN body->>'date' ELSE id END DESC NULLS LAST, id
 LIMIT $3"#;
         let params = [Param::Int8(owner), Param::Text(kind), Param::Int8(limit)];
@@ -1117,7 +1232,7 @@ SELECT to_char(p.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' 
     jsonb_build_object(
         'id', p.doc_id, 'kind', CASE p.kind WHEN 'targets' THEN 'reply' ELSE 'post' END,
         'platform', d.body->>'plat', 'date', left(coalesce(d.body->>'day', d.body->>'postedAt', d.body->>'created'), 10),
-        'status', d.body->>'status', 'learned', d.body->'learned' IS NOT DISTINCT FROM 'true'::jsonb,
+        'status', CASE WHEN p.kind = 'drafts' AND d.body->>'dropped' IS NOT NULL THEN 'dropped' ELSE d.body->>'status' END, 'learned', d.body->'learned' IS NOT DISTINCT FROM 'true'::jsonb,
         'first_ai_text', left(first_ai.words, 1000),
         'last_ai_text', CASE WHEN last_ai.words IS DISTINCT FROM first_ai.words THEN left(last_ai.words, 1000) END,
         'user_or_posted_text', left(chosen.words, 1000),
@@ -1130,8 +1245,11 @@ SELECT to_char(p.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' 
         'posted', d.closed AND coalesce(chosen.posted, false),
         'posted_as_written', d.closed AND coalesce(chosen.posted, false) AND matched.seq IS NOT NULL,
         'why', left(d.body->>'why', 500),
-        'note', left(CASE WHEN p.kind = 'targets' THEN d.body#>>'{fb,note}' ELSE d.body->>'note' END, 500),
-        'reply_reasons', coalesce(reasons.items, '[]'::jsonb), 'skip_reasons', coalesce(skips.items, '[]'::jsonb),
+        'note', left(d.body#>>'{fb,note}', 500),
+        'agent_note', CASE WHEN p.kind = 'drafts' THEN left(d.body->>'note', 500) END,
+        'reply_reasons', coalesce(reasons.items, '[]'::jsonb),
+        'skip_reasons', coalesce(CASE WHEN p.kind = 'targets' THEN post_reasons.items END, '[]'::jsonb),
+        'post_reasons', coalesce(CASE WHEN p.kind = 'drafts' THEN post_reasons.items END, '[]'::jsonb),
         'truncated', coalesce(length(first_ai.words) > 1000, false)
             OR coalesce(length(last_ai.words) > 1000, false) OR coalesce(length(chosen.words) > 1000, false)
             OR coalesce(length(proof.before_proof) > 1000 OR length(proof.words) > 1000, false)
@@ -1184,13 +1302,13 @@ LEFT JOIN LATERAL (
     FROM jsonb_array_elements(CASE jsonb_typeof(d.body#>'{fb,reply}')
         WHEN 'array' THEN d.body#>'{fb,reply}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
     WHERE n <= 8 AND jsonb_typeof(value) = 'string'
-) reasons ON true
+) reasons ON p.kind = 'targets'
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(left(value #>> '{}', 200) ORDER BY n) AS items
     FROM jsonb_array_elements(CASE jsonb_typeof(d.body#>'{fb,post}')
         WHEN 'array' THEN d.body#>'{fb,post}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
     WHERE n <= 8 AND jsonb_typeof(value) = 'string'
-) skips ON true
+) post_reasons ON true
 ORDER BY p.at DESC, p.seq DESC"#;
         let params = [
             Param::Int8(owner),

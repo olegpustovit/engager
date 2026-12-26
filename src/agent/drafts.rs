@@ -1,10 +1,10 @@
 use super::{
-    Doc, Result, Store, V, compare, fix, platform,
+    Doc, Result, Store, V, compare, fix, platform, read_doc,
     similarity::{alike, trim},
     site,
 };
 use crate::{
-    db::docs as sql,
+    db::{agent, docs as sql},
     docs, files, partial_upload,
     upload_link::{self, Link},
 };
@@ -53,6 +53,54 @@ async fn draft_or(store: &mut Store<'_>, id: &str) -> Result<Doc> {
         .get("drafts", id)
         .await?
         .ok_or_else(|| fix(format!("There is no draft {id}. Call list_drafts for current ids.")))
+}
+
+fn require_live(draft: &V) -> Result<()> {
+    if matches!(draft.get("dropped"), V::Null) {
+        Ok(())
+    } else {
+        Err(fix("The user deleted this draft. Write a new one."))
+    }
+}
+
+fn ai(text: &str, by: &str, at: &str) -> V {
+    V::object([("text", text.into()), ("by", by.into()), ("at", at.into())])
+}
+
+fn previous_ai(draft: &V) -> V {
+    if let Some(ai) = draft.field("ai") {
+        return ai.clone();
+    }
+    if draft.s("by") != "me" && !draft.get("edited").truthy() {
+        ai(draft.s("text"), draft.s("by"), draft.s("created"))
+    } else {
+        V::Null
+    }
+}
+
+fn set_aside(text: &str, mine: &[V]) -> V {
+    let mut kept = Vec::new();
+    let mut units = 0;
+    for words in std::iter::once(text).chain(mine.iter().filter_map(V::string)) {
+        if kept.iter().any(|entry: &V| entry.string() == Some(words)) {
+            continue;
+        }
+        units += words.encode_utf16().count();
+        if kept.len() == 8 || units > 30_000 {
+            break;
+        }
+        kept.push(words.into());
+    }
+    kept.into()
+}
+
+async fn dropped(store: &mut Store<'_>, platform: Option<&str>) -> Result<Vec<Doc>> {
+    let mut drafts = Vec::new();
+    agent::dropped_drafts(store.db, store.owner, platform, |row| {
+        drafts.push(read_doc(row.id, row.body.0, None, None));
+    })
+    .await?;
+    Ok(drafts)
 }
 
 fn markdown(text: &str) -> bool {
@@ -109,6 +157,21 @@ fn check(text: &str, plat: &str) -> Result<()> {
 
 pub async fn list(store: &mut Store<'_>, args: &V) -> Result<V> {
     let status = args.get("status").string().unwrap_or("draft");
+    if status == "dropped" {
+        let drafts = dropped(store, None)
+            .await?
+            .into_iter()
+            .map(|d| {
+                let mut item = brief(&d.id, &d.body);
+                let fb = d.body.get("fb");
+                item.set("dropped", d.body.get("dropped").clone());
+                item.set("reasons", V::Array(fb.a("post").to_vec()));
+                item.set("user_note", fb.s("note"));
+                item
+            })
+            .collect::<Vec<_>>();
+        return Ok(V::object([("drafts", drafts.into())]));
+    }
     let drafts = store
         .list("drafts")
         .await?
@@ -132,15 +195,29 @@ pub async fn save(store: &mut Store<'_>, args: &V) -> Result<V> {
         }
         check(text, platform)?;
         let drafts = store.list("drafts").await?;
+        let rejected = dropped(store, Some(platform)).await?;
         let proposed = text.to_owned();
         let pl = platform.to_owned();
         let twin = compare(move || {
-            drafts.into_iter().find(|d| {
-                d.body.s("status") != "posted" && d.body.s("plat") == pl && alike(d.body.s("text"), &proposed) > 0.85
-            })
+            rejected
+                .into_iter()
+                .chain(drafts.into_iter().filter(|d| d.body.s("status") != "posted" && d.body.s("plat") == pl))
+                .find(|d| alike(d.body.s("text"), &proposed) > 0.85)
         })
         .await?;
         if let Some(twin) = twin {
+            if require_live(&twin.body).is_err() {
+                let fb = twin.body.get("fb");
+                let reasons = fb.a("post").iter().filter_map(V::string).collect::<Vec<_>>().join(", ");
+                let mut message = String::from("The user deleted almost the same draft. Write something different.");
+                if !reasons.is_empty() {
+                    message.push_str(&format!(" Reasons: {reasons}."));
+                }
+                if !fb.s("note").is_empty() {
+                    message.push_str(&format!(" User note: {}", fb.s("note")));
+                }
+                return Err(fix(message));
+            }
             return Err(fix(format!(
                 "Draft {} already says almost the same. Change that one, or write something different.",
                 twin.id
@@ -150,6 +227,7 @@ pub async fn save(store: &mut Store<'_>, args: &V) -> Result<V> {
         let body = V::object([
             ("plat", platform.into()),
             ("text", text.into()),
+            ("ai", ai(text, store.by, &store.now)),
             ("status", "draft".into()),
             ("media", V::Array(vec![])),
             ("by", store.by.into()),
@@ -163,7 +241,9 @@ pub async fn save(store: &mut Store<'_>, args: &V) -> Result<V> {
         store.put("drafts", &id, &body).await?;
         return Ok(V::object([("created", true.into()), ("draft", brief(&id, &body))]));
     }
-    let mut d = draft_or(store, id).await?.body;
+    let draft = draft_or(store, id).await?;
+    let mut d = draft.body;
+    require_live(&d)?;
     if d.s("status") == "posted" {
         return Err(fix(format!("Draft {id} is already posted. Create a new one.")));
     }
@@ -190,12 +270,20 @@ pub async fn save(store: &mut Store<'_>, args: &V) -> Result<V> {
         if !matches!(d.get("proof"), V::Null) {
             patch.set("proof", V::Null);
         }
+        let previous_ai = previous_ai(&d);
+        let before_proof = draft.user_text.as_deref().unwrap_or_else(|| d.s("text"));
+        if previous_ai.get("text").string() != Some(before_proof) {
+            patch.set("mine", set_aside(d.s("text"), d.a("mine")));
+        }
+        patch.set("ai", ai(text, store.by, &store.now));
         let prev = d.get("was");
+        let was_ai = if prev.s("kind") == "agent" { prev.get("ai") } else { &previous_ai };
         let was = if prev.s("kind") == "agent" { prev.get("text") } else { d.get("text") };
         patch.set(
             "was",
             V::object([
                 ("text", was.clone()),
+                ("ai", was_ai.clone()),
                 ("kind", "agent".into()),
                 ("by", store.by.into()),
                 ("at", store.now.as_str().into()),
@@ -264,6 +352,7 @@ async fn settle(store: &mut Store<'_>, d: &Doc, args: &V) -> Result<V> {
 
 pub async fn mark(store: &mut Store<'_>, args: &V) -> Result<V> {
     let draft = draft_or(store, args.s("id")).await?;
+    require_live(&draft.body)?;
     settle(store, &draft, args).await
 }
 

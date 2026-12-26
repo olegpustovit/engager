@@ -16,7 +16,7 @@ SELECT to_char(p.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' 
     jsonb_build_object(
         'id', p.doc_id, 'kind', CASE p.kind WHEN 'targets' THEN 'reply' ELSE 'post' END,
         'platform', d.body->>'plat', 'date', left(coalesce(d.body->>'day', d.body->>'postedAt', d.body->>'created'), 10),
-        'status', d.body->>'status', 'learned', d.body->'learned' IS NOT DISTINCT FROM 'true'::jsonb,
+        'status', CASE WHEN p.kind = 'drafts' AND d.body->>'dropped' IS NOT NULL THEN 'dropped' ELSE d.body->>'status' END, 'learned', d.body->'learned' IS NOT DISTINCT FROM 'true'::jsonb,
         'first_ai_text', left(first_ai.words, 1000),
         'last_ai_text', CASE WHEN last_ai.words IS DISTINCT FROM first_ai.words THEN left(last_ai.words, 1000) END,
         'user_or_posted_text', left(chosen.words, 1000),
@@ -29,8 +29,11 @@ SELECT to_char(p.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' 
         'posted', d.closed AND coalesce(chosen.posted, false),
         'posted_as_written', d.closed AND coalesce(chosen.posted, false) AND matched.seq IS NOT NULL,
         'why', left(d.body->>'why', 500),
-        'note', left(CASE WHEN p.kind = 'targets' THEN d.body#>>'{fb,note}' ELSE d.body->>'note' END, 500),
-        'reply_reasons', coalesce(reasons.items, '[]'::jsonb), 'skip_reasons', coalesce(skips.items, '[]'::jsonb),
+        'note', left(d.body#>>'{fb,note}', 500),
+        'agent_note', CASE WHEN p.kind = 'drafts' THEN left(d.body->>'note', 500) END,
+        'reply_reasons', coalesce(reasons.items, '[]'::jsonb),
+        'skip_reasons', coalesce(CASE WHEN p.kind = 'targets' THEN post_reasons.items END, '[]'::jsonb),
+        'post_reasons', coalesce(CASE WHEN p.kind = 'drafts' THEN post_reasons.items END, '[]'::jsonb),
         'truncated', coalesce(length(first_ai.words) > 1000, false)
             OR coalesce(length(last_ai.words) > 1000, false) OR coalesce(length(chosen.words) > 1000, false)
             OR coalesce(length(proof.before_proof) > 1000 OR length(proof.words) > 1000, false)
@@ -83,13 +86,13 @@ LEFT JOIN LATERAL (
     FROM jsonb_array_elements(CASE jsonb_typeof(d.body#>'{fb,reply}')
         WHEN 'array' THEN d.body#>'{fb,reply}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
     WHERE n <= 8 AND jsonb_typeof(value) = 'string'
-) reasons ON true
+) reasons ON p.kind = 'targets'
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(left(value #>> '{}', 200) ORDER BY n) AS items
     FROM jsonb_array_elements(CASE jsonb_typeof(d.body#>'{fb,post}')
         WHEN 'array' THEN d.body#>'{fb,post}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
     WHERE n <= 8 AND jsonb_typeof(value) = 'string'
-) skips ON true
+) post_reasons ON true
 ORDER BY p.at DESC, p.seq DESC;
 
 -- name: versions(owner, kind, id, since?, before_at?, before_seq?, limit)

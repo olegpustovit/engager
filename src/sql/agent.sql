@@ -30,3 +30,31 @@ WHERE owner = $1 AND kind = 'posts'
         WHERE snap->>'d' BETWEEN ((now() AT TIME ZONE 'UTC')::date - 7)::text AND (now() AT TIME ZONE 'UTC')::date::text
     )))
 ORDER BY coalesce(body->>'date', '') DESC, id DESC LIMIT $6;
+
+-- name: dropped_drafts(owner, platform?) -> Document
+SELECT kind AS "kind!", id AS "id!", body AS "body!" FROM docs
+WHERE owner = $1 AND kind = 'drafts' AND body->>'dropped' IS NOT NULL
+    AND ($2::text IS NULL OR body->>'plat' = $2)
+ORDER BY body->>'dropped' DESC, id LIMIT 100;
+
+-- name: draft_feedback(owner)
+SELECT id, CASE WHEN body->>'dropped' IS NOT NULL THEN 'dropped' ELSE body->>'status' END AS "status!",
+    coalesce(reasons.items, '[]'::jsonb) AS "reasons!", left(body#>>'{fb,note}', 500) AS "note?",
+    CASE WHEN wording.mine <> wording.ai THEN left(wording.ai, 1000) END AS "ai?",
+    CASE WHEN wording.mine <> wording.ai THEN left(wording.mine, 1000) END AS "mine?",
+    coalesce(length(wording.ai) > 1000, false) AS "ai_long!",
+    coalesce(length(wording.mine) > 1000, false) AS "mine_long!"
+FROM docs
+CROSS JOIN LATERAL (
+    SELECT body#>>'{ai,text}' AS ai, coalesce(engager_unproof(body->>'text', body->'proof'), body->>'text') AS mine OFFSET 0
+) wording
+LEFT JOIN LATERAL (
+    SELECT jsonb_agg(left(value #>> '{}', 200) ORDER BY n) AS items
+    FROM jsonb_array_elements(CASE jsonb_typeof(body#>'{fb,post}')
+        WHEN 'array' THEN body#>'{fb,post}' ELSE '[]' END) WITH ORDINALITY AS r(value, n)
+    WHERE n <= 8 AND jsonb_typeof(value) = 'string' AND value #>> '{}' ~ '[^[:space:]]'
+) reasons ON true
+WHERE owner = $1 AND kind = 'drafts' AND body->'learned' IS DISTINCT FROM 'true'::jsonb
+    AND (reasons.items IS NOT NULL OR body#>>'{fb,note}' ~ '[^[:space:]]' OR wording.mine <> wording.ai)
+ORDER BY rev DESC, greatest(body->>'dropped', body->>'updated', body->>'postedAt', body->>'created') DESC NULLS LAST, id
+LIMIT 20;

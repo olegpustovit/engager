@@ -77,13 +77,15 @@ SELECT id FROM saved;
 
 -- name: get(owner, kind, id) -> AgentDocument
 SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
-    CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
+    CASE WHEN kind = 'drafts' THEN engager_unproof(body->>'text', body->'proof')
+        WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
         THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2 AND id = $3;
 
 -- name: list(owner, kind, limit) -> AgentDocument
 SELECT kind AS "kind!", id AS "id!", body AS "body!", proof_edits,
     CASE WHEN (proof_edits & 1) <> 0 AND jsonb_typeof(body->'proof') = 'object'
         THEN engager_unproof(body->>'reply', body->'proof') END AS "user_text?" FROM docs WHERE owner = $1 AND kind = $2
+    AND (kind <> 'drafts' OR body->>'dropped' IS NULL)
 ORDER BY CASE kind WHEN 'targets' THEN body->>'day' WHEN 'drafts' THEN body->>'created' WHEN 'posts' THEN body->>'date' ELSE id END DESC NULLS LAST, id
 LIMIT $3;
 
