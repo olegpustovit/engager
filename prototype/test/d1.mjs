@@ -10,7 +10,7 @@ await p.setInputFiles('#file',{name:'shot.png',mimeType:'image/png',buffer:Buffe
 await p.evaluate(()=>window.__answer=q=>({lines:JSON.parse(q.slice(q.lastIndexOf('\n\n')+2)).map(l=>l.replace('conectors','connectors').replace('a afternoon','an afternoon'))}));
 await p.click('text=Proofread');await w(p,120);await shot(p,'d3');await w(p,800);await shot(p,'d4');console.log('tools',await p.locator('#tools').innerText());
 d=Object.values(await DB(p)).find(x=>x.by==='me');assert.equal(d.text,text.replace('conectors','connectors').replace('a afternoon','an afternoon'));
-await p.click('[data-a=pfall]');await w(p,300);assert.equal(await p.inputValue('#post'),text);await p.click('[data-a=pfrun]');await w(p,400);assert.equal(await p.locator('#mir .fx').count(),2);assert(await p.locator('#post').isVisible());
+await p.click('[data-a=pfall]');await w(p,300);assert.equal(await p.inputValue('#post'),text);await p.click('[data-a=pfredo]');await w(p,400);assert.equal(await p.locator('#mir .fx').count(),2);assert(await p.locator('#post').isVisible());
 await p.click('text=Ask for a change');await w(p,400);await p.evaluate(()=>window.__answer=()=>({text:'I replaced three connectors with one server.\n\nWould do it again.'}));await p.keyboard.type('shorter');await shot(p,'d5');await p.keyboard.press('Enter');await w(p,900);await shot(p,'d6');await p.click('[data-a=dundo]');await w(p,300);
 const [pop]=await Promise.all([p.context().waitForEvent('page'),p.click('#dcopy')]);console.log('opened',pop.url());await pop.close();await w(p,400);await shot(p,'d7');
 const clip=await p.evaluate(async()=>{const i=(await navigator.clipboard.read())[0],o={};for(const t of i.types)o[t]=await(await i.getType(t)).text();return o});console.log(JSON.stringify(clip));
