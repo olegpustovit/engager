@@ -78,16 +78,15 @@ try {
   assert(await p.locator('#post').isVisible());
 
   await p.click('text=Ask for a change');
-  await w(p, 300);
   await h.ai({
     delayMs: 120,
     mode: 'fixed',
     fixedText: JSON.stringify({ text: 'I replaced three connectors with one server.\n\nWould do it again.' }),
   });
-  await p.keyboard.type('shorter');
-  await p.keyboard.press('Enter');
-  await w(p, 600);
-  assert(await p.locator('#marks').isVisible());
+  const change = p.getByRole('textbox', { name: 'What should change?' });
+  await change.fill('shorter');
+  await change.press('Enter');
+  await p.locator('#marks').waitFor({ state: 'visible' });
   await p.click('[data-a=dundo]');
   await w(p, 300);
 

@@ -1,7 +1,7 @@
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
-import { createHarness, w } from './lib.mjs';
+import { createHarness, loadFixture, w } from './lib.mjs';
 
 const h = await createHarness();
 const shotDir = process.env.SHOT_DIR || '';
@@ -24,6 +24,8 @@ const draftSeed = [
     },
   },
 ];
+const { ops: fixture, id: fixtureId } = loadFixture();
+const reset = (opts = {}) => h.reset({ ...opts, useSeed: false, ops: [...fixture, ...(opts.ops || [])] });
 
 try {
   // A new draft may still be in flight when the user types again or closes the page.
@@ -81,7 +83,7 @@ try {
   console.log('adapter (draft creation and retry) ok');
 
   // 1. Single GET /api/sync?since=0 fills all 5 snapshots + strict CSP header
-  await h.reset({ ops: draftSeed, ai: AI });
+  await reset({ ops: draftSeed, ai: AI });
   const homeResp = await fetch(h.baseUrl + '/');
   const csp = homeResp.headers.get('content-security-policy') || '';
   assert(csp.includes("default-src 'self'"), 'missing CSP default-src');
@@ -96,30 +98,27 @@ try {
   console.log('adapter 1 (single sync + CSP) ok');
 
   // 2. Two tabs stay in step via SSE + delta sync (since > 0)
-  const syncUrls = [];
   const p2 = await h.open({ wait: '.talk' });
-  p2.on('request', (req) => {
-    if (req.url().includes('/api/sync')) syncUrls.push(new URL(req.url()).search);
-  });
-  await w(p2, 400);
 
   // Tab 1 marks first post posted -> Tab 2 updates count and queue row
-  await w(p1, 400);
   const beforeCount = await p2.locator('#count .now').innerText();
+  const deltaSync = p2.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === '/api/sync' && Number(url.searchParams.get('since')) > 0;
+  });
   await p1.keyboard.press('d');
-  await w(p2, 600);
+  await deltaSync;
+  await p2.waitForFunction((count) => Number(document.querySelector('#count .now')?.textContent) === count, Number(beforeCount) - 1);
   const afterCount = await p2.locator('#count .now').innerText();
   assert.equal(Number(afterCount), Number(beforeCount) - 1, 'Tab 2 count should decrement after Tab 1 reply');
-  assert(syncUrls.some((q) => /since=[1-9]/.test(q)), 'Tab 2 should use delta sync (since > 0), saw: ' + syncUrls.join(', '));
+  assert.equal((await h.state()).docs[fixtureId(1)].status, 'done');
 
   // Tab 1 creates a draft -> Tab 2 sees it in Drafts
   await p1.click('[data-v=drafts]');
   await p2.click('[data-v=drafts]');
-  await w(p1, 300);
   await p1.click('#dl .new');
   await p1.keyboard.insertText('Shared across two tabs');
-  await w(p2, 900);
-  assert(await p2.locator('#dl .r', { hasText: 'Shared across two tabs' }).isVisible(), 'Tab 2 should see new draft from Tab 1');
+  await p2.locator('#dl .r', { hasText: 'Shared across two tabs' }).waitFor({ state: 'visible' });
   console.log('adapter 2 (two tabs in step) ok');
 
   // 3. SSE reconnect catches up missed server mutations
@@ -181,22 +180,21 @@ try {
   console.log('adapter 4 (in-flight write safety) ok');
 
   // 5. Offline save and retry (503 unavailable + 429 resource_exhausted + offline new draft create)
-  await h.reset({ ops: draftSeed, ai: AI });
+  await reset({ ops: draftSeed, ai: AI });
   const pOff = await h.open({ wait: '.talk', allowConsoleError: true });
-  await w(pOff, 300);
   await h.fail([
     { match: 'PATCH /api/docs/targets/', status: 503, error: 'unavailable', message: 'Offline' },
     { match: 'PATCH /api/docs/targets/', status: 429, error: 'resource_exhausted', message: 'Busy' },
   ]);
-  await w(pOff, 400);
-  await pOff.keyboard.press('Enter');
-  await pOff.keyboard.type(' OfflineEdit');
-  await w(pOff, 1100);
-  assert.equal(await pOff.locator('#fault').innerText(), 'Not saved yet. Trying again.');
-  assert(await pOff.locator('#fault.on').isVisible());
-  // Wait for first retry (3s -> hits 429 resource_exhausted -> retries again) and second retry (3s -> succeeds)
-  await w(pOff, 6800);
-  assert(!(await pOff.locator('#fault').evaluate((e) => e.classList.contains('on'))), '#fault should clear after retry succeeds');
+  const offlineEdit = pOff.locator('#reply');
+  const saveReply = (status) => pOff.waitForResponse((response) => response.status() === status
+    && new URL(response.url()).pathname.startsWith('/api/docs/targets/')
+    && response.request().method() === 'PATCH' && response.request().postDataJSON()?.reply?.endsWith(' OfflineEdit'));
+  const retries = Promise.all([saveReply(503), saveReply(429), saveReply(200)]);
+  await offlineEdit.fill((await offlineEdit.inputValue()) + ' OfflineEdit');
+  await pOff.locator('#fault.on').getByText('Not saved yet. Trying again.', { exact: true }).waitFor();
+  await retries;
+  await pOff.locator('#fault.on').waitFor({ state: 'hidden' });
   const firstTarget = Object.values((await h.state()).docs).find((d) => d.reply?.endsWith(' OfflineEdit'));
   assert(firstTarget, 'offline edit should be saved after retry');
 
@@ -216,7 +214,7 @@ try {
   console.log('adapter 5 (offline save and retry) ok');
 
   // 6. Error code mapping on /api/ai (429 rate_limited, 422 bad_key, 402 no_credit, 503 unreachable, 409 no_key, abort -> cancelled)
-  await h.reset({ ops: draftSeed, ai: AI });
+  await reset({ ops: draftSeed, ai: AI });
   const pAi = await h.open({ wait: '.write', hash: '#drafts', allowConsoleError: true });
   await w(pAi, 300);
   await h.ai({ delayMs: 20, status: 429, error: 'rate_limited' });
@@ -229,11 +227,22 @@ try {
   await w(pAi, 300);
   assert.match(await pAi.locator('#toast').innerText(), /Anthropic cannot be reached/);
 
-  await h.ai({ delayMs: 800, status: 200 });
-  await pAi.click('#pf [data-a=pfrun]');
-  await w(pAi, 150);
-  await pAi.click('[data-a=pfstop]');
-  await w(pAi, 200);
+  let releaseAi;
+  const aiGate = new Promise((resolve) => { releaseAi = resolve; });
+  await pAi.route('**/api/ai', async (route) => {
+    await aiGate;
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+  try {
+    await Promise.all([
+      pAi.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/ai')),
+      pAi.click('#pf [data-a=pfrun]'),
+    ]);
+    await pAi.click('[data-a=pfstop]');
+    await pAi.locator('[data-a=pfstop]').waitFor({ state: 'detached' });
+  } finally {
+    releaseAi();
+  }
   assert.equal(await pAi.inputValue('#post'), 'It was a eror here.\n\nSecond line.');
 
   await h.ai({ delayMs: 20, status: 402, error: 'no_credit' });
@@ -258,9 +267,9 @@ try {
   console.log('adapter 6 (AI error code mapping) ok');
 
   // 7. Initial 401 sign-in screen + sign-in flow
-  await h.reset({ signedIn: false, ai: null });
-  const pAuth = await h.open({ wait: '#auth:not([hidden])', allowConsoleError: true });
-  await w(pAuth, 400);
+  await reset({ signedIn: false, ai: null });
+  const pAuth = await h.open({ wait: null, allowConsoleError: true });
+  await pAuth.locator('#auth').waitFor({ state: 'visible' });
   assert.equal(await pAuth.locator('#signin').innerText(), 'Sign in with Microapps ID');
   assert(await pAuth.locator('#flower').isVisible());
   await snap(pAuth, 'auth-light-1440');
@@ -276,54 +285,65 @@ try {
   await pAuthMob.context().close();
 
   await pAuth.click('#signin');
-  await pAuth.waitForSelector('.talk', { timeout: 10000 });
-  assert(await pAuth.locator('#auth').isHidden());
+  await pAuth.locator('.talk').waitFor({ state: 'visible' });
+  await pAuth.locator('#auth').waitFor({ state: 'hidden' });
   await pAuth.context().close();
   console.log('adapter 7 (401 sign-in screen) ok');
 
   // 8. Session end mid-edit preserves unsaved text (both in-place AND across /auth/login redirect!)
-  await h.reset({ ops: draftSeed, ai: AI });
+  await reset({ ops: draftSeed, ai: AI });
   const pSess = await h.open({ wait: '.talk', allowConsoleError: true });
-  await w(pSess, 400);
-  await pSess.keyboard.press('Enter');
-  await pSess.keyboard.type(' UnsavedBefore401');
-  // Expire session BEFORE debounce flush fires
-  await h.auth(false);
-  await w(pSess, 1000);
-  assert(await pSess.locator('#auth').isVisible(), 'sign-in overlay should show on 401');
+  const expireOnWrite = (pattern) => pSess.route(pattern, async (route) => {
+    await h.auth(false);
+    await route.continue();
+  }, { times: 1 });
+  const isPendingReply = (request) => request.method() === 'PATCH' && new URL(request.url()).pathname.startsWith('/api/docs/targets/')
+    && request.postDataJSON()?.reply?.endsWith(' UnsavedBefore401');
+  const sessionReply = pSess.locator('#reply');
+  await expireOnWrite('**/api/docs/targets/*');
+  await Promise.all([
+    pSess.waitForResponse((response) => response.status() === 401 && isPendingReply(response.request())),
+    sessionReply.fill((await sessionReply.inputValue()) + ' UnsavedBefore401'),
+  ]);
+  await pSess.locator('#auth').waitFor({ state: 'visible' });
   // Unsaved text is STILL in #reply underneath!
   assert((await pSess.inputValue('#reply')).endsWith(' UnsavedBefore401'), '#reply text must survive session end');
 
   // Test A: in-place recovery (e.g. signed in via another tab)
-  await h.auth(true);
-  await pSess.evaluate(() => window.engager.checkAuth());
-  await w(pSess, 600);
-  assert(await pSess.locator('#auth').isHidden(), 'sign-in overlay should hide on recovery');
+  await Promise.all([
+    pSess.waitForResponse((response) => response.ok() && isPendingReply(response.request())),
+    (async () => {
+      await h.auth(true);
+      await pSess.evaluate(() => window.engager.checkAuth());
+    })(),
+  ]);
+  await pSess.locator('#auth').waitFor({ state: 'hidden' });
   assert((await pSess.inputValue('#reply')).endsWith(' UnsavedBefore401'));
   const savedInPlace = Object.values((await h.state()).docs).find((d) => d.reply?.endsWith(' UnsavedBefore401'));
   assert(savedInPlace, 'unsaved reply should flush to server after in-place recovery');
 
   // Test B: full /auth/login redirect recovery on a brand-new draft!
   await pSess.click('[data-v=drafts]');
-  await w(pSess, 300);
   await pSess.click('#dl .new');
-  await h.auth(false);
-  await pSess.keyboard.insertText('Brand new draft surviving redirect');
-  await w(pSess, 900);
-  assert(await pSess.locator('#auth').isVisible(), 'sign-in overlay should show when new draft PUT gets 401');
+  await expireOnWrite('**/api/docs/drafts/*');
+  await Promise.all([
+    pSess.waitForResponse((response) => response.status() === 401 && response.request().method() === 'PUT'
+      && new URL(response.url()).pathname.startsWith('/api/docs/drafts/')),
+    pSess.locator('#post').fill('Brand new draft surviving redirect'),
+  ]);
+  await pSess.locator('#auth').waitFor({ state: 'visible' });
   assert.equal(await pSess.inputValue('#post'), 'Brand new draft surviving redirect');
   await pSess.click('#signin');
-  await pSess.waitForSelector('.write, .talk', { timeout: 10000 });
-  await w(pSess, 800);
-  const savedAfterRedirect = Object.values((await h.state()).docs).find(
-    (d) => d.text === 'Brand new draft surviving redirect',
-  );
-  assert(savedAfterRedirect, 'unsaved new draft should survive /auth/login redirect and save');
+  await pSess.locator('#auth').waitFor({ state: 'hidden' });
+  await pSess.waitForFunction(async () => {
+    const { docs } = await fetch('/__test/state').then((r) => r.json());
+    return Object.entries(docs).some(([path, doc]) => path.startsWith('drafts/') && doc.text === 'Brand new draft surviving redirect');
+  });
   await pSess.context().close();
   console.log('adapter 8 (session end preserves unsaved text) ok');
 
   // 9. Connections section in Guide (MCP, Agents, AI key, Import, Sign out)
-  await h.reset({ ops: draftSeed, ai: null });
+  await reset({ ops: draftSeed, ai: null });
   const pConn = await h.open({ wait: '.page', hash: '#guide', allowConsoleError: true });
   await w(pConn, 500);
   await pConn.locator('#conn').scrollIntoViewIfNeeded();
@@ -344,7 +364,7 @@ try {
   assert(connText.includes('Run this once in your terminal'), 'MCP short instruction missing');
 
   // Race-proof connrem: reload agent list while removing row 1 + rapid second remove must not revive row 1 or wipe row 2
-  await h.reset({
+  await reset({
     ops: draftSeed,
     ai: null,
     connections: [
@@ -353,28 +373,41 @@ try {
     ],
   });
   await pConn.reload();
-  await pConn.waitForSelector('#conn .cagent', { timeout: 10000 });
-  // Delay DELETE /api/connections/c1 so loadConnections() runs while DELETE is in flight AND during the 220ms fade-out
-  await pConn.route('**/api/connections/c1', async (route) => {
-    await new Promise((r) => setTimeout(r, 120));
+  const firstAgent = pConn.locator('#conn .cagent[data-cid=c1]');
+  await firstAgent.evaluate((row) => {
+    const animate = row.animate.bind(row);
+    row.animate = (...args) => {
+      const animation = animate(...args);
+      animation.pause();
+      return animation;
+    };
+  });
+  // Hold the DELETE and the row's exit animation so both reloads hit their intended state.
+  let releaseDelete;
+  const deleteGate = new Promise((resolve) => { releaseDelete = resolve; });
+  const firstAgentUrl = '**/api/connections/c1';
+  await pConn.route(firstAgentUrl, async (route) => {
+    await deleteGate;
     await route.continue();
   });
-  await pConn.click('[data-a=connrem][data-v=c1]');
-  await w(pConn, 40);
-  // Trigger a concurrent reload of connections while c1 delete is in flight
+  await Promise.all([
+    pConn.waitForRequest((request) => request.method() === 'DELETE' && request.url().endsWith('/api/connections/c1')),
+    firstAgent.getByRole('button', { name: 'Remove' }).click(),
+  ]);
   await pConn.evaluate(() => loadConnections());
-  await w(pConn, 120);
-  // Trigger another reload while c1 row is mid-fade-out
+  releaseDelete();
+  await pConn.waitForFunction(() => document.querySelector('#conn [data-cid=c1]')?.getAnimations()
+    .some((animation) => animation.playState === 'paused'));
   await pConn.evaluate(() => loadConnections());
-  await w(pConn, 350);
-  await pConn.unroute('**/api/connections/c1');
+  await firstAgent.evaluate((row) => row.getAnimations().forEach((animation) => animation.finish()));
+  await firstAgent.waitFor({ state: 'detached' });
+  await pConn.unroute(firstAgentUrl);
   assert.equal(await pConn.locator('#conn .cagent[data-cid=c1]').count(), 0, 'c1 must not come back on reload');
   assert.equal(await pConn.locator('#conn .cagent[data-cid=c2]').count(), 1, 'c2 must stay intact');
 
   // Remove remaining agent -> shows empty message
   await pConn.click('[data-a=connrem][data-v=c2]');
-  await w(pConn, 400);
-  assert((await pConn.locator('#conn').innerText()).includes('No agents connected.'));
+  await pConn.getByText('No agents connected.', { exact: true }).waitFor();
   assert.equal((await h.state()).connections.length, 0);
 
   // Guide has #kguide Proofread key section (no duplicate AI key row in #conn)
@@ -502,41 +535,47 @@ try {
   ];
   await h.reset({ useSeed: false, ops: userTarget, user: { name: 'Alice', email: 'alice@engager.local' } });
   const pIso = await h.open({ wait: '.talk', allowConsoleError: true });
-  await w(pIso, 400);
-  // Alice makes an edit while offline and copies -> stored under alice's scope
+  // Alice makes an edit while offline, so it is stored under her scope.
+  const isAliceSave = (request) => request.url().endsWith('/api/docs/targets/u-1') && request.method() === 'PATCH'
+    && request.postDataJSON()?.reply?.endsWith(' AliceOnly');
   await h.offline(true);
-  await pIso.keyboard.press('Enter');
-  await pIso.keyboard.type(' AliceOnly');
-  await w(pIso, 900);
+  await Promise.all([
+    pIso.waitForResponse((response) => response.status() === 503 && isAliceSave(response.request())),
+    pIso.locator('#reply').fill('AI draft. AliceOnly'),
+  ]);
+  await pIso.waitForFunction(() => pend.has('targets/u-1') && !busy.has('targets/u-1'));
   const aliceKeys = await pIso.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('engager:alice@engager.local:')));
   assert(aliceKeys.some((k) => k.includes(':w:targets/u-1')), 'Alice pending write should be scoped to Alice: ' + aliceKeys);
   // End Alice's session (401) before closing/navigating, then sign in as Bob on the same browser context
   await h.offline(false);
   await h.auth(false);
   const isoCtx = pIso.context();
+  const [refusedSave] = await Promise.all([
+    pIso.waitForResponse((response) => isAliceSave(response.request())),
+    pIso.evaluate(() => window.dispatchEvent(new Event('pagehide'))),
+  ]);
+  assert.equal(refusedSave.status(), 401, 'Alice’s pagehide save must be refused before signing in as Bob');
   await pIso.close();
-  await new Promise((r) => setTimeout(r, 120));
-  await h.reset({ useSeed: false, ops: userTarget, user: { name: 'Bob', email: 'bob@engager.local' } });
+  // Bob logs in with a session cookie. Any request already sent by Alice still has no cookie.
+  await h.reset({ useSeed: false, ops: userTarget, strictAuth: true, signedIn: false, user: { name: 'Bob', email: 'bob@engager.local' } });
   const pBob = await isoCtx.newPage();
-  await pBob.goto(h.baseUrl + '/');
-  await pBob.waitForSelector('.talk', { timeout: 10000 });
-  await w(pBob, 600);
+  await pBob.goto(h.baseUrl + '/auth/login');
+  await pBob.waitForFunction(() => window.engager?.me()?.email === 'bob@engager.local' && ready.size === ALL && !busy.size && !pend.size);
   assert.equal(await pBob.inputValue('#reply'), 'AI draft.', 'Bob must not see Alice pending edit');
   assert.equal((await h.state()).docs['targets/u-1'].reply ?? null, null, 'Bob must not replay Alice pending edit to server');
 
   // Bob makes an edit and copies, then clicks Sign out -> Bob's localStorage & sessionStorage keys are cleared
-  await pBob.keyboard.press('Enter');
-  await pBob.keyboard.type(' BobEdit');
-  await w(pBob, 900);
+  await Promise.all([
+    pBob.waitForResponse((response) => response.ok() && response.url().endsWith('/api/docs/targets/u-1')
+      && response.request().method() === 'PATCH' && response.request().postDataJSON()?.reply === 'AI draft. BobEdit'),
+    pBob.locator('#reply').fill('AI draft. BobEdit'),
+  ]);
   const [popIso] = await Promise.all([pBob.context().waitForEvent('page'), pBob.click('#copy')]);
   await popIso.close();
-  await w(pBob, 250);
-  const bobBefore = await pBob.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('engager:bob@engager.local:')));
-  assert(bobBefore.length > 0, 'Bob should have scoped storage keys before sign out');
+  await pBob.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith('engager:bob@engager.local:')));
   await pBob.click('[data-v=guide]');
-  await w(pBob, 400);
   await pBob.click('[data-a=signout]');
-  await w(pBob, 400);
+  await pBob.locator('#auth').waitFor({ state: 'visible' });
   const bobAfter = await pBob.evaluate(() => ({
     ls: Object.keys(localStorage).filter((k) => k.startsWith('engager:bob@engager.local:')),
     ss: Object.keys(sessionStorage).filter((k) => k.startsWith('engager:bob@engager.local:')),
