@@ -47,10 +47,16 @@ const T = {
     await p.keyboard.press('Control+End');
     await p.keyboard.type(' Mine.');
     await w(p, 500);
-    assert(await p.locator('.fb').isVisible());
+    assert(await p.locator('#ask').isVisible());
+    assert(!(await p.locator('.fb .chips').isVisible()), 'one line until it is wanted');
+    await p.click('#ask');
+    await w(p, 100);
     assert.equal(await p.locator('#whose .two [aria-pressed=true]').innerText(), 'Yours');
     await p.click('text=Sounds like AI');
-    assert.equal(await foc(p), 'reply', 'a reason leaves the caret alone');
+    assert.equal(await p.locator('#ask').innerText(), 'Sounds like AI');
+    await p.locator('#reply').click();
+    assert(!(await p.locator('.fb .chips').isVisible()), 'the text has its room back');
+    await p.keyboard.press('Control+End');
     await p.keyboard.type(' More.');
     assert((await val(p)).endsWith(' Mine. More.'));
     await w(p, 900);
@@ -66,7 +72,7 @@ const T = {
     await to(p, 'Elena');
     await w(p, 500);
     assert((await val(p)).endsWith(' More.'));
-    assert.equal(await p.locator('.fb [aria-pressed=true]').innerText(), 'Sounds like AI');
+    assert.equal(await p.locator('#ask').innerText(), 'Sounds like AI');
     await p.click('#cmp');
     await w(p, 400);
     assert(await p.locator('#chg ins').count());
@@ -113,8 +119,12 @@ const T = {
     assert((await val(p)).endsWith(' vdsc'), 'letters are text while typing');
     await w(p, 500);
     await p.keyboard.press('Tab');
-    assert.equal(await foc(p), 'Sounds like AI');
     await p.keyboard.press('Tab');
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'ask');
+    await p.keyboard.press('Enter');
+    await p.keyboard.press('Shift+Tab');
+    await p.keyboard.press('Shift+Tab');
+    for (let i = 0; i < 8 && (await foc(p)) !== 'Too generic'; i++) await p.keyboard.press('Shift+Tab');
     await p.keyboard.press('Enter');
     await w(p, 300);
     assert.deepEqual((await D(id(2))).fb.reply, ['Too generic']);
@@ -290,9 +300,11 @@ const T = {
     await w(p, 600);
     const b1 = await box('#copy');
     assert(Math.abs(b0.top - b1.top) < 2, 'buttons stay');
-    assert(await p.locator('.fb').isVisible());
+    await p.locator('#ask').tap();
+    await w(p, 300);
+    assert(Math.abs((await box('#copy')).top - b0.top) < 2, 'buttons stay with the reasons');
     await p.locator('.fb .chips button').first().tap();
-    assert.equal(await foc(p), 'reply');
+    assert.equal(await p.locator('#ask').innerText(), 'Sounds like AI');
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     return p;
   },

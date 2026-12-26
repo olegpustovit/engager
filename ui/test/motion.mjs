@@ -64,6 +64,7 @@ const protoMock = (allOps) => {
     },
   });
   const fail = (c) => Object.assign(new Error(c), { code: c });
+  localStorage.setItem('engager:ai', JSON.stringify({ provider: 'anthropic', model: 'claude-sonnet-5-6', hint: 'test' }));
   const sample = {
     async json(q, o) {
       await new Promise((r, j) => {
@@ -72,7 +73,7 @@ const protoMock = (allOps) => {
       });
       if (q.includes('"lines"')) {
         const ls = JSON.parse(q.slice(q.lastIndexOf('\n\n') + 2));
-        return { lines: ls.map((l) => l.replace('a eror', 'an error')) };
+        return { lines: ls.map((l) => l.replace('a eror', 'an error')), notes: [{ was: 'a eror', now: 'an error', kind: 'spelling', why: 'Use an and double r.' }] };
       }
       return { text: 'Short rewritten post.' };
     },
@@ -316,13 +317,13 @@ function compareWaapi(name, protoList, newList, { allowExtraTarget = null, inter
   }
 }
 
-// Serve prototype/app
+// Serve prototype/app (including woff2)
 const protoSrv = http.createServer((q, r) => {
   const u = q.url === '/' ? 'index.html' : q.url.split('?')[0].replace(/^\//, '');
   const f = path.join(protoDir, u);
   if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
   r.writeHead(200, {
-    'content-type': f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8',
+    'content-type': f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'text/javascript' : f.endsWith('.woff2') ? 'font/woff2' : 'text/html; charset=utf-8',
   });
   r.end(fs.readFileSync(f));
 });
@@ -515,12 +516,13 @@ try {
       await p.keyboard.press('u');
     }, ctx);
 
-    // 5. Edit reply (#ffb opens + remark em fade + #ver two) + version switch + Changes (#cmp) + copy
-    await runPair(`edit-and-ffb-open (${delayMs}ms)`, 900, async (p) => {
+    // 5. Edit reply (#ask arrives + remark em fade + #ver two) + click #ask opens #ffb + version switch + Changes (#cmp) + copy
+    await runPair(`edit-and-ask-open (${delayMs}ms)`, 900, async (p) => {
       await p.keyboard.press('Enter');
       await p.keyboard.type(' Added.');
       await p.keyboard.press('Escape');
-    }, { ...ctx, expectCss: [{ type: 'transitionrun', target: '#ffb' }] });
+      await p.click('#ask');
+    }, ctx);
 
     await runPair(`version-switch-and-cmp (${delayMs}ms)`, 550, async (p) => {
       await p.click('#ver [data-v=ai]');
@@ -547,7 +549,8 @@ try {
 
     // 7. Tooltip on flower hover
     await runPair(`tooltip-flower (${delayMs}ms)`, 300, async (p) => {
-      await p.mouse.move(60, 90);
+      const box = await p.locator('#flower').boundingBox();
+      await p.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.5);
       await w(p, 180);
       await p.mouse.move(500, 500);
     }, ctx);
@@ -565,11 +568,21 @@ try {
       await p.keyboard.press('k');
     }, ctx);
 
-    await runPair(`draft-ai-proofread-pulse (${delayMs}ms)`, 700, async (p) => {
-      await p.click('text=Proofread');
+    await runPair(`draft-proofread-marks (${delayMs}ms)`, 750, async (p) => {
+      await p.click('[data-a=pfrun]');
+    }, ctx);
+
+    await runPair(`draft-proofread-undo (${delayMs}ms)`, 500, async (p) => {
+      await p.click('[data-a=pfall]');
+    }, ctx);
+
+    await runPair(`draft-ask-change-pulse (${delayMs}ms)`, 750, async (p) => {
+      await p.click('[data-a=dask]');
+      await p.fill('.ask1 input', 'shorter');
+      await p.keyboard.press('Enter');
     }, { ...ctx, expectCss: [{ type: 'animationstart', target: '#post' }] });
 
-    await runPair(`draft-ai-undo (${delayMs}ms)`, 500, async (p) => {
+    await runPair(`draft-ask-undo (${delayMs}ms)`, 500, async (p) => {
       await p.click('[data-a=dundo]');
     }, ctx);
 
@@ -736,7 +749,7 @@ try {
   await w(nGl, 900);
   await h.ai({ delayMs: 500, mode: 'auto', status: 200 });
   const gelPreBusy = await nGl.locator('.gel canvas').screenshot();
-  await nGl.click('text=Proofread');
+  await nGl.click('[data-a=pfrun]');
   await w(nGl, 250);
   const gelBusy = await nGl.locator('.gel canvas').screenshot();
   assert((await pngDiffCount(gelPreBusy, gelBusy)) > 50, 'gel did not react to busy state');
@@ -808,19 +821,20 @@ try {
   assert(remAnims.some((a) => a.target.includes('cempty') && a.duration === 420 && a.state === 'finished'), 'empty state should animate in');
 
   await nAuth.evaluate(() => window.__resetM());
-  await nAuth.fill('.aiform input[name=key]', 'sk-ant-motion-1234');
-  await nAuth.click('.aiform button[type=submit]');
+  await nAuth.fill('#kguide #kin', 'sk-ant-motion-1234');
+  await nAuth.click('#kguide #kgo');
   await settle(nAuth, 500);
   const addKeyAnims = await nAuth.evaluate(() => window.__M.waapi.map((a) => ({ target: a.target, duration: a.duration, state: a.state })));
-  assert(addKeyAnims.some((a) => a.target.includes('cai') && a.duration === 420 && a.state === 'finished'), 'saved AI key row should animate in 420ms');
-  assert.equal(await nAuth.locator('#conn select.msel').inputValue(), 'claude-sonnet-5-6');
+  assert(addKeyAnims.some((a) => a.target.includes('#kguide>div') && a.duration === 240 && a.state === 'finished'), 'saved key block should animate in 240ms');
+  assert.equal(await nAuth.locator('#kguide select[data-i=kmodel]').inputValue(), 'claude-sonnet-5-6');
 
   await nAuth.evaluate(() => window.__resetM());
-  await nAuth.click('[data-a=airem]');
-  await w(nAuth, 600);
+  await nAuth.click('[data-a=kdrop]');
+  await nAuth.click('[data-a=kdropgo]');
+  await w(nAuth, 500);
   const remKeyAnims = await nAuth.evaluate(() => window.__M.waapi.map((a) => ({ target: a.target, duration: a.duration, state: a.state })));
-  assert(remKeyAnims.some((a) => a.target.includes('aiform') && a.duration === 420 && a.state === 'finished'), 'AI key form should animate in 420ms after removal');
-  results.push(`OK  ${'connections-row-motion'.padEnd(36)} agentOut=220ms keyIn=420ms keyOut=420ms`);
+  assert(remKeyAnims.some((a) => a.target.includes('#kguide>div') && a.duration === 240 && a.state === 'finished'), 'key form should animate in 240ms after removal');
+  results.push(`OK  ${'connections-row-motion'.padEnd(36)} agentOut=220ms keyIn=240ms keyOut=240ms`);
   await nAuth.context().close();
 
   // ===== PART F: Frame time comparison =====

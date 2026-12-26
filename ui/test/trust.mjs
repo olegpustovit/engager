@@ -203,6 +203,7 @@ const T = {
     await w(p, 500);
     assert.equal(await name(p), 'Samuel Okoro', 'the same person is open');
     assert.equal(await val(p), 'Half a thought');
+    await p.click('#ask');
     await p.click('.fb .chips button >> nth=0');
     await p.reload();
     await p.waitForSelector('.talk');

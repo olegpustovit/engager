@@ -28,25 +28,41 @@ try {
   let p = await h.open({ wait: '.write', hash: '#drafts' });
   await w(p, 500);
 
-  // 1. Switch drafts while Proofread is in flight -> cancels cleanly
-  await p.click('text=Proofread');
+  // 1. Switch drafts while Proofread is in flight -> other draft stays editable; finishes in background for draft 1
+  await p.click('[data-a=pfrun]');
   await w(p, 100);
   await p.locator('#dl .r').nth(2).click();
   await w(p, 200);
   assert.equal(await p.locator('#post').evaluate((e) => e.readOnly), false);
-  await w(p, 900);
-  assert(!(await p.locator('#tools').innerText()).includes('Proofreading'));
+  await w(p, 1000);
+  assert(!(await p.locator('#pf').innerText()).includes('Proofreading'));
   console.log('d2 1 ok');
 
-  // 2. Focus preserved across Proofread -> Stop -> Undo -> #post, plus Ctrl+C on #marks
+  // 2. Returning to draft 1 shows completed fix; Undo all + re-run focuses pfmarks; agent edit clears proof marks + Ctrl+C on #marks
   await p.locator('#dl .r').nth(1).click();
-  await w(p, 250);
-  await p.focus('[data-a=dproof]');
+  await w(p, 300);
+  assert.equal(await p.locator('#pfn').count(), 1);
+  assert.match(await p.inputValue('#post'), /an error/);
+  await p.click('[data-a=pfall]');
+  await w(p, 200);
+  await p.focus('[data-a=pfrun]');
   await p.keyboard.press('Enter');
-  await w(p, 150);
-  assert.equal(await foc(p), 'dstop');
-  await w(p, 1000);
-  assert.equal(await foc(p), 'dundo');
+  await w(p, 200);
+  assert.equal(await foc(p), 'pfmarks');
+
+  const dA1 = (await h.state()).docs['drafts/a1'];
+  await h.mutate({
+    path: 'drafts/a1',
+    op: 'set',
+    body: {
+      ...dA1,
+      text: 'It was an error here.\n\nSecond.',
+      proof: null,
+      was: { text: 'It was a eror here.\n\nSecond.', kind: 'agent', by: 'claude-code', at: new Date().toISOString() },
+    },
+  });
+  await w(p, 350);
+  assert.equal(await p.locator('#mir .fx').count(), 0);
 
   await p.evaluate(() => {
     const r = document.createRange();

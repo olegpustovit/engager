@@ -62,6 +62,48 @@ export function loadFixture() {
   return { DAY, OLD, ops, id };
 }
 
+export function loadProofFixture() {
+  const base = loadFixture();
+  const samples = JSON.parse(
+    fs
+      .readFileSync(path.join(REPO_DIR, 'prototype/preview/samples.json'), 'utf8')
+      .replaceAll('$DAY', base.DAY)
+      .replaceAll('$OLD', base.OLD),
+  );
+  const byPath = new Map(base.ops.map((o) => [o.path, JSON.parse(JSON.stringify(o))]));
+  const answers = {};
+  for (const s of samples) {
+    answers[s.t] = {
+      text: s.f ?? s.t,
+      notes: (s.n || []).map(([was, now, kind, why]) => ({
+        was,
+        now,
+        kind: String(kind || '').toLowerCase().replace(/\s+/g, '_'),
+        why: why || '',
+      })),
+    };
+    if (s.path) {
+      const existing = byPath.get(s.path);
+      if (existing) existing.body.draft = s.t;
+    } else if (s.draft) {
+      const { id: did, ...d } = s.draft;
+      byPath.set('drafts/' + did, {
+        path: 'drafts/' + did,
+        body: {
+          text: s.t,
+          status: 'draft',
+          media: [],
+          note: '',
+          was: null,
+          updated: d.created,
+          ...d,
+        },
+      });
+    }
+  }
+  return { ...base, ops: [...byPath.values()], answers };
+}
+
 async function freePort() {
   return await new Promise((res, rej) => {
     const s = net.createServer();

@@ -203,6 +203,8 @@ try {
   await p.click('#reply');
   await p.keyboard.type(' edit');
   await w(p, 200);
+  await p.click('#ask');
+  await w(p, 100);
   await p.click('[data-a=say]');
   await w(p, 150);
   await p.click('#note');
@@ -215,6 +217,8 @@ try {
   await p.click('#reply');
   await p.keyboard.type(' edit');
   await w(p, 200);
+  await p.click('#ask');
+  await w(p, 100);
   await p.click('[data-a=say]');
   await w(p, 150);
   await p.click('#note');

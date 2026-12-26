@@ -66,18 +66,19 @@ const protoMock = (allOps) => {
   });
   const sample = { async json() { return {}; } };
   const assets = { async upload(f) { return { id: 'b0', contentType: f.type }; }, async delete() {} };
+  localStorage.setItem('engager:ai', JSON.stringify({ provider: 'anthropic', model: 'claude-sonnet-5-6', hint: 'test' }));
   window.claude = {
     use: async (n) => (n === 'db' ? { doc, collection: col } : n === 'sample' ? sample : n === 'assets' ? assets : n === 'downloads' ? { save: async () => {} } : null),
   };
 };
 
-// Serve prototype/app on an ephemeral port
+// Serve prototype/app on an ephemeral port (including self-hosted woff2)
 const protoSrv = http.createServer((q, r) => {
   const u = q.url === '/' ? 'index.html' : q.url.split('?')[0].replace(/^\//, '');
   const f = path.join(protoDir, u);
   if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
   r.writeHead(200, {
-    'content-type': f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8',
+    'content-type': f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'text/javascript' : f.endsWith('.woff2') ? 'font/woff2' : 'text/html; charset=utf-8',
   });
   r.end(fs.readFileSync(f));
 });
