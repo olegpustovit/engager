@@ -115,6 +115,7 @@ try {
 
   // 5. Delete and let toast expire -> pressing u does not bring it back
   await p.click('[data-a=ddel]');
+  await p.mouse.move(5, 5); // a message under the pointer stays
   await w(p, 9600);
   await p.evaluate(() => document.activeElement.blur());
   await p.keyboard.press('u');

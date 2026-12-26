@@ -136,9 +136,9 @@ const VIEWS = [
   { name: 'posts', hash: '#posts', wait: '.page #plist' },
   { name: 'guide', hash: '#guide', wait: '.page .line' },
   // the AI's version of a post, what is different, and why it was changed
-  { name: 'learn-ai', hash: '#drafts', wait: '.write', id: 'n2', press: '#dver [data-v=ai]' },
-  { name: 'learn-changes', hash: '#drafts', wait: '.write', id: 'n2', press: '#dcmp' },
-  { name: 'learn-why', hash: '#drafts', wait: '.write', id: 'n2', press: '#dwhy' },
+  { name: 'learn-ai', hash: '#drafts', wait: '.write, #dl', id: 'n2', press: '#dver [data-v=ai]' },
+  { name: 'learn-changes', hash: '#drafts', wait: '.write, #dl', id: 'n2', press: '#dcmp' },
+  { name: 'learn-why', hash: '#drafts', wait: '.write, #dl', id: 'n2', press: '#dwhy' },
 ];
 const THEMES = [{ name: 'light', dark: false }, { name: 'dark', dark: true }];
 const SIZES = [

@@ -218,6 +218,14 @@ try {
   await p.waitForSelector('#pfn');
   await until(async () => (await doc('t')).text.includes('big plan'), 'the correction');
   assert.equal((await text('#dver')).trim(), 'Written by Claude', 'a corrected post is still the AI’s');
+  await p.click('[data-a=dask]');
+  await p.fill('.ask1 input', 'shorter');
+  await h.ai({ delayMs: 20, mode: 'auto', status: 200 });
+  await p.keyboard.press('Enter');
+  await p.waitForSelector('#marks:not([hidden])');
+  await p.click('[data-a=dundo]');
+  await until(async () => (await doc('t')).text.includes('big plan') && !(await doc('t')).was, 'Undo of the change');
+  assert.equal((await text('#dver')).trim(), 'Written by Claude', 'a correction is not taken for a rewrite after Undo');
   await write(' Ours has none.');
   assert(await seen('#dver [data-v=ai]'), 'a real change is a rewrite');
   await pick('n5');

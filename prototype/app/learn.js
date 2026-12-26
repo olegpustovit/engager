@@ -4,7 +4,8 @@ const SAID={post:['Sounds like AI','Weak first line','Too long','Too salesy','No
 const bare=d=>unfix(d.text||'',d.proof?.fixes),even=s=>clean(s||'');
 /* drafts saved before this kept only the author: as long as nobody edited them, their words are the AI's */
 const aiOf=d=>!d?null:d.ai?.text?d.ai:d.was&&d.was.kind!=='proof'&&d.text?{text:bare(d),by:d.was.by,at:d.was.at}:d.text&&d.by!=='me'&&!d.edited?{text:bare(d),by:d.by,at:d.created}:null;
-const rewrote=d=>{const a=aiOf(d);return!!a&&!!even(d.text)&&even(a.text)!==even(bare(d))};
+const rewrote=d=>{const a=aiOf(d);return!!a&&!!even(d.text)&&![even(bare(d)),even(d.text)].includes(even(a.text))};
+/* corrections are not a rewrite: when they are settled, the corrected words are the AI's */const aiSet=d=>{const a=aiOf(d);return a&&!rewrote(d)?{...a,text:d.text}:a};
 const yours=d=>{const a=aiOf(d);return[...(rewrote(d)?[d.text]:[]),...[...new Set(d.mine||[])].filter(x=>x.trim()&&even(x)!==even(a?.text)&&x!==d.text)]};
 /* at most eight older versions, and never so many that the document grows too large */
 const few8=a=>{let n=0;return[...new Set(a)].filter((x,i)=>x.trim()&&i<8&&(n+=x.length)<=30000)};
