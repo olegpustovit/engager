@@ -48,7 +48,79 @@ const open = async (o = {}) => {
 
 const only = process.argv.find((a) => !a.startsWith('--') && !a.endsWith('.mjs') && a !== process.argv[0]);
 
+async function pendingProof(action) {
+  const p = await open({ key: 1, allowConsoleError: true });
+  await to(p, 'Jonas');
+  const path = id(2), refused = typeof action === 'number';
+  const patches = [];
+  p.on('request', r => {
+    if (r.method() === 'PATCH' && r.url().endsWith('/api/docs/' + path)) patches.push(r.postDataJSON());
+  });
+  let release;
+  if (action === 'inflight') {
+    const gate = new Promise(resolve => { release = resolve; });
+    await p.route('**/api/docs/' + path, async route => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
+  }
+  await h.offline(!refused);
+  await run(p);
+  if (refused) {
+    await p.waitForFunction(() => !busy.size);
+    await h.fail({ match: 'PATCH /api/docs/' + path, status: action, error: 'invalid_body' });
+  } else if (!release) await p.waitForSelector('#fault.on');
+  const corrected = await val(p);
+  let expected = corrected + ' My words.';
+  if (action === 'skip') {
+    await p.click('[data-a=skip]');
+    expected = null;
+  } else if (action === 'post') {
+    await p.click('#copy');
+    await p.waitForSelector('#copy.did');
+    expected = await clip(p);
+    await p.click('#done');
+  } else await p.fill('#reply', expected);
+  if (release) {
+    release();
+    await p.waitForSelector('#fault.on');
+  }
+  if (action === 'skip' || action === 'post') await p.evaluate(path => flushNow(path), path);
+  if (!refused) await h.mutate({ path, op: 'patch', body: { draft: 'Agent changed this.', reply: null } });
+  if (action === 'reload') {
+    await p.reload();
+    await p.waitForSelector('.talk');
+    await p.evaluate(path => flushNow(path), path);
+  }
+  await h.offline(false);
+  await p.evaluate(event => window.dispatchEvent(new Event(event)), action === 'pagehide' ? 'pagehide' : 'online');
+  await w(p, 500);
+  const doc = await D(path);
+  assert.equal(doc.reply, expected);
+  if (action === 'skip') assert.equal(doc.status, 'skipped');
+  if (action === 'post') assert.equal(doc.status, 'done');
+  if (refused) {
+    assert.equal(patches.length, 3);
+    assert(patches[1].proof);
+  }
+  if (action !== 'skip') {
+    assert.strictEqual(patches.at(-1).proof, null);
+    assert(!('proof_base' in patches.at(-1)));
+  }
+  assert.deepEqual(await p.evaluate(() => Object.keys(localStorage).filter(k => /:[wb]:/.test(k))), []);
+  return p;
+}
+
 const T = {
+  offlineTyping: () => pendingProof('online'),
+  inflightTyping: () => pendingProof('inflight'),
+  reloadTyping: () => pendingProof('reload'),
+  pagehideTyping: () => pendingProof('pagehide'),
+  offlineSkip: () => pendingProof('skip'),
+  offlinePosted: () => pendingProof('post'),
+  refused400: () => pendingProof(400),
+  refused409: () => pendingProof(409),
+  refused413: () => pendingProof(413),
   async fixes() {
     const p = await open({ key: 1 });
     await w(p, 300);

@@ -22,27 +22,47 @@ const pend=new Map(),pendBase=new Map(),pendCreate=new Map(),busy=new Set(),infl
 const local=path=>{const[c,id]=path.split('/');return c==='guide'?G:store[c].get(id)};
 function merge(a,b){for(const k in b)a[k]=k!=='proof'&&b[k]&&typeof b[k]==='object'&&!Array.isArray(b[k])?merge({...(a[k]||{})},b[k]):b[k];return a}
 function same(a,b){if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;if(Array.isArray(a)!==Array.isArray(b))return false;if(Array.isArray(a))return a.length===b.length&&a.every((x,i)=>same(x,b[i]));const ka=Object.keys(a).filter(k=>a[k]!==undefined),kb=Object.keys(b).filter(k=>b[k]!==undefined);return ka.length===kb.length&&ka.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&same(a[k],b[k]))}
-function save(path,patch,wait=0){const cur=local(path);if(cur)merge(cur,patch);pend.set(path,merge(pend.get(path)||{},patch));disk.set('w:'+path,merge(disk.get('w:'+path)||{},patch));clearTimeout(timers[path]);timers[path]=setTimeout(()=>flush(path),wait)}
+const hasWords=p=>'reply'in p||'text'in p||'mine'in p;
+function save(path,patch,wait=0){const cur=local(path);
+ if(pendBase.has(path)||typeof disk.get('b:'+path)==='string'){
+  // Posting commits the copied wording even if the correction hasn't reached the server.
+  if(patch.status==='done'&&cur&&!('reply'in patch))patch={...patch,reply:words(cur)};
+  if(patch.reply===null&&cur)patch={...patch,reply:cur.draft};
+  if(patch.status==='posted'&&cur)patch={text:cur.text,...patch};
+  if(hasWords(patch)){patch={...patch,proof:null};pendBase.delete(path);disk.set('b:'+path,null)}
+ }
+ if(cur)merge(cur,patch);pend.set(path,merge(pend.get(path)||{},patch));disk.set('w:'+path,merge(disk.get('w:'+path)||{},patch));clearTimeout(timers[path]);timers[path]=setTimeout(()=>flush(path),wait)}
 function saveProof(path,patch,proofBase){const cur=local(path);if(cur)merge(cur,patch);pend.set(path,merge(pend.get(path)||{},patch));pendBase.set(path,proofBase);disk.set('w:'+path,merge(disk.get('w:'+path)||{},patch));disk.set('b:'+path,proofBase);clearTimeout(timers[path]);return flush(path)}
 function flush(path,ka=false){if(busy.has(path)||!pend.has(path))return Promise.resolve(true);if(pendCreate.has(path))return retryCreate(path,ka);
- const p=pend.get(path),base=pendBase.get(path);pend.delete(path);pendBase.delete(path);busy.add(path);
+ // Keep the base visible to save() while the correction is in flight.
+ const p=pend.get(path),base=pendBase.get(path);pend.delete(path);busy.add(path);
  const wire=base!==undefined&&p.proof?.at?{...p,proof_base:base}:p;
- const run=(async()=>{let again=true,ok=false;
-  try{await db.doc(path).update(wire,ka?{keepalive:true}:undefined);disk.set('b:'+path,pendBase.get(path)??null);settled(path);trouble('');ok=true;return true}
+ const run=(async()=>{let conflict=false,typedMore=false;
+  try{await db.doc(path).update(wire,ka?{keepalive:true}:undefined);pendBase.delete(path);disk.set('b:'+path,null);settled(path);trouble('')}
   catch(e){
-   if(e.code==='proof_conflict'){
-    const typedMore=pend.has(path);
-    if(typedMore){const curP=pend.get(path);if(curP&&curP.proof)curP.proof=null;disk.set('w:'+path,curP);disk.set('b:'+path,null)}
-    else{disk.set('w:'+path,null);disk.set('b:'+path,null);again=false}
-    if(typeof Proof==='object'&&Proof.conflict)Proof.conflict(path,typedMore);
-    return false;
+   const newer=pend.get(path)||{};typedMore=hasWords(newer);
+   conflict=base!==undefined&&e.code==='proof_conflict';
+   const retry=base===undefined&&p.proof&&hasWords(p)&&[400,409,413].includes(e.status);
+   if(conflict){delete p[path.startsWith('targets/')?'reply':'text'];delete p.proof}
+   const merged=merge(p,newer);
+   const dropProof=retry||(base!==undefined&&typedMore);
+   if(dropProof){
+    merged.proof=null;const cur=local(path);if(cur)cur.proof=null;
    }
-   const merged=merge(p,pend.get(path)||{});pend.set(path,merged);
-   if(base!==undefined&&merged.proof?.at===p.proof?.at)pendBase.set(path,base);
-   again=false;if(e.code==='sign_in')return false;
-   const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>flush(path),3000);return false
+   if(Object.keys(merged).length)pend.set(path,merged);
+   if(conflict||dropProof){
+    pendBase.delete(path);disk.set('b:'+path,null);disk.set('w:'+path,pend.get(path)||null);
+   }
+   if(!conflict&&!retry){
+    if(e.code==='sign_in')return false;
+    const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>flush(path),3000);return false
+   }
   }
-  finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(again&&pend.has(path))flush(path)}})();
+  finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path)}
+  // A full sync skips busy documents, so save any surviving fields first.
+  const ok=pend.has(path)?await flush(path,ka):true;
+  if(conflict){Proof.conflict(path,typedMore);return false}
+  return ok})();
  inflight.set(path,run);return run}
 async function flushNow(path){clearTimeout(timers[path]);
  while(busy.has(path)||pend.has(path)||pendCreate.has(path)){
@@ -54,7 +74,10 @@ const settled=path=>{disk.set('w:'+path,pend.get(path)||null);if(!pend.has(path)
 /* what an earlier visit could not save is sent now */
 function resend(){
  for(const k of disk.keys('c:')){const path=k.slice(2),body=disk.get(k);if(!body){disk.set(k,null);continue}if(local(path)){disk.set(k,null);continue}const wp=disk.get('w:'+path);if(wp){merge(body,wp);disk.set('w:'+path,null);disk.set('b:'+path,null)}create(path,body)}
- for(const k of disk.keys('w:')){const path=k.slice(2),p=disk.get(k),b=disk.get('b:'+path),cur=local(path);if(p&&cur){const next=merge(JSON.parse(JSON.stringify(cur)),p);if(same(cur,next)){disk.set(k,null);disk.set('b:'+path,null)}else if(typeof b==='string'&&p.proof?.at)saveProof(path,p,b);else save(path,p)}else{disk.set(k,null);disk.set('b:'+path,null)}}
+ for(const k of disk.keys('w:')){const path=k.slice(2),p=disk.get(k),b=disk.get('b:'+path),cur=local(path);if(p&&cur){const next=merge(JSON.parse(JSON.stringify(cur)),p);
+  // Older pages left a base on typed patches. Feedback alone also sets learned:false.
+  const ordinary='mine'in p||p.edited||(p.learned===false&&!p.fb)||p.status==='done'||p.status==='posted';
+  if(same(cur,next)){disk.set(k,null);disk.set('b:'+path,null)}else if(typeof b==='string'&&p.proof?.at&&!ordinary)saveProof(path,p,b);else save(path,p)}else{disk.set(k,null);disk.set('b:'+path,null)}}
 }
 function retryCreate(path,ka=false){if(busy.has(path)||!pendCreate.has(path))return Promise.resolve(true);const body=local(path)||pendCreate.get(path);busy.add(path);
  const run=(async()=>{let ok=false;
