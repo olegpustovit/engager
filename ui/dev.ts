@@ -157,6 +157,7 @@ interface State {
   strictAuth: boolean;
   syncCalls: number;
   writeDelayMs: number;
+  offline: boolean;
   aiConfig: {
     delayMs: number;
     status: number;
@@ -200,6 +201,8 @@ function resetState(opts: {
   signedIn?: boolean;
   strictAuth?: boolean;
   writeDelayMs?: number;
+  offline?: boolean;
+  user?: { name: string; email: string };
   ai?: { provider: string; model: string; hint: string } | null;
   connections?: ConnEntry[];
 } = {}) {
@@ -214,7 +217,7 @@ function resetState(opts: {
     },
     gone: new Map(),
     files: new Map(),
-    user: { name: "Dev User", email: "dev@engager.local" },
+    user: opts.user ?? { name: "Dev User", email: "dev@engager.local" },
     ai: opts.ai !== undefined ? opts.ai : null,
     connections: opts.connections ?? [
       { id: "conn-claude", name: "Claude Code", created: "2026-12-20T10:00:00Z", lastUsed: "2026-12-24T09:15:00Z" },
@@ -224,6 +227,7 @@ function resetState(opts: {
     strictAuth: opts.strictAuth ?? args.has("--strict-auth"),
     syncCalls: 0,
     writeDelayMs: opts.writeDelayMs ?? 0,
+    offline: opts.offline ?? false,
     aiConfig: {
       delayMs: 80,
       status: 200,
@@ -434,8 +438,14 @@ const server = Bun.serve({
       if (method === "POST" && path === "/__test/auth") {
         const body = await req.json();
         state.signedIn = !!body.signedIn;
+        if (body.user) state.user = body.user;
         if (!state.signedIn) dropAllSse();
-        return json({ ok: true, signedIn: state.signedIn });
+        return json({ ok: true, signedIn: state.signedIn, user: state.user });
+      }
+      if (method === "POST" && path === "/__test/offline") {
+        const body = await req.json();
+        state.offline = !!body.offline;
+        return json({ ok: true, offline: state.offline });
       }
       if (method === "POST" && path === "/__test/mutate") {
         const body = await req.json();
@@ -531,6 +541,9 @@ const server = Bun.serve({
 
     // Fault injection for tests
     if (enableTest && (path.startsWith("/api/") || path.startsWith("/_blob/"))) {
+      if (state.offline && path.startsWith("/api/docs/") && method !== "GET") {
+        return errResp(503, "unavailable", "Offline in test.");
+      }
       const f = nextFail(path, method);
       if (f) {
         return errResp(f.status, f.error, f.message || f.error);

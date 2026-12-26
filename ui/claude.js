@@ -2,7 +2,6 @@
 'use strict';
 
 const KINDS = ['targets', 'lessons', 'posts', 'drafts', 'guide'];
-const PENDING_KEY = 'engager_pending_v1';
 const VIEW_KEY = 'engager_view_v1';
 const FLOWER_KEY = 'engager_flower_v1';
 
@@ -52,6 +51,9 @@ try {
     if (m.type === 'changed' && authState === 'signed_in' && initialLoaded) {
       requestSync(m.rev || 0);
     } else if (m.type === 'auth_lost') {
+      handleAuthLost(false);
+    } else if (m.type === 'signed_out') {
+      clearAdapterSession();
       handleAuthLost(false);
     } else if (m.type === 'auth_ok' && authState === 'signed_out') {
       recoverAuth();
@@ -103,27 +105,29 @@ function totalInFlight() {
   return n;
 }
 
-function persistPending() {
+function saveView() {
   try {
-    const snap = window.engager?._exportPending?.();
-    if (snap && (snap.creates?.length || snap.patches?.length)) {
-      sessionStorage.setItem(PENDING_KEY, JSON.stringify(snap));
-    } else {
-      sessionStorage.removeItem(PENDING_KEY);
-    }
     if (location.hash) sessionStorage.setItem(VIEW_KEY, location.hash);
   } catch {}
 }
 
-function consumePending() {
+function clearAdapterSession() {
+  closeEvents();
+  window.engager?._clearUser?.();
   try {
-    const raw = sessionStorage.getItem(PENDING_KEY);
-    if (!raw) return null;
-    sessionStorage.removeItem(PENDING_KEY);
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+    sessionStorage.removeItem(VIEW_KEY);
+    sessionStorage.removeItem(FLOWER_KEY);
+  } catch {}
+  for (const k of KINDS) store[k].clear();
+  rev = 0;
+  targetRev = 0;
+  initialLoaded = false;
+  initialSyncPromise = null;
+  inFlight.clear();
+  touchedEpoch.clear();
+  localRev.clear();
+  me = null;
+  mePromise = null;
 }
 
 function closeEvents() {
@@ -137,14 +141,14 @@ function closeEvents() {
 
 function handleAuthLost(notifyTabs = true) {
   if (authState === 'signed_out') {
-    persistPending();
+    saveView();
     return;
   }
   authState = 'signed_out';
   me = null;
   mePromise = null;
   closeEvents();
-  persistPending();
+  saveView();
   if (notifyTabs) broadcast({ type: 'auth_lost' });
   for (const fn of authListeners) {
     try { fn(false); } catch {}
@@ -153,8 +157,21 @@ function handleAuthLost(notifyTabs = true) {
 
 async function recoverAuth() {
   try {
+    const prevScope = window.engager?._userScope?.() || '';
     const info = await ensureMe(true);
     if (!info) return false;
+    const nextScope = (info.email || info.name || '').trim().toLowerCase();
+    if (initialLoaded && prevScope && nextScope && prevScope !== nextScope) {
+      for (const k of KINDS) store[k].clear();
+      rev = 0;
+      targetRev = 0;
+      initialLoaded = false;
+      initialSyncPromise = null;
+      inFlight.clear();
+      touchedEpoch.clear();
+      localRev.clear();
+      window.engager?._resetForUser?.(info);
+    }
     broadcast({ type: 'auth_ok' });
     for (const fn of authListeners) {
       try { fn(true); } catch {}
@@ -367,8 +384,6 @@ async function runSync(forceSince = null) {
 
     if (!wasLoaded) {
       connectEvents();
-      const restored = consumePending();
-      if (restored) window.engager?._restorePending?.(restored);
     }
 
     // If a write completed while this sync was in flight, or a newer rev arrived, catch up
@@ -497,7 +512,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-async function doWrite(path, method, body) {
+async function doWrite(path, method, body, writeOpts = {}) {
   const [kind, id] = path.split('/');
   if (!store[kind] || !id) throw makeErr('invalid_argument', 'Invalid document path.');
   inFlight.set(path, (inFlight.get(path) || 0) + 1);
@@ -507,6 +522,9 @@ async function doWrite(path, method, body) {
     if (method !== 'DELETE') {
       opts.headers = { 'content-type': 'application/json' };
       opts.body = JSON.stringify(body);
+    }
+    if (writeOpts?.keepalive && (!opts.body || new Blob([opts.body]).size < 60000)) {
+      opts.keepalive = true;
     }
     const res = await apiFetch('/api/docs/' + encodeURIComponent(kind) + '/' + encodeURIComponent(id), opts);
     const wRev = Number(res?.rev) || 0;
@@ -562,9 +580,9 @@ const dbApi = {
   },
   doc(path) {
     return {
-      set(body) { return doWrite(path, 'PUT', body); },
-      update(patch) { return doWrite(path, 'PATCH', patch); },
-      delete() { return doWrite(path, 'DELETE'); },
+      set(body, opts) { return doWrite(path, 'PUT', body, opts); },
+      update(patch, opts) { return doWrite(path, 'PATCH', patch, opts); },
+      delete(opts) { return doWrite(path, 'DELETE', undefined, opts); },
       onSnapshot(onNext, onErr) {
         if (!docSubs.has(path)) docSubs.set(path, []);
         const sub = { onNext, onErr };
@@ -676,7 +694,7 @@ window.engager = {
     authListeners.add(fn);
     return () => authListeners.delete(fn);
   },
-  persistPending,
+  saveView,
   savedView() {
     try {
       const v = sessionStorage.getItem(VIEW_KEY);
@@ -744,18 +762,13 @@ window.engager = {
     return res;
   },
   async logout() {
-    try { sessionStorage.removeItem(PENDING_KEY); } catch {}
     closeEvents();
     try {
       await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
     } catch {}
-    for (const k of KINDS) store[k].clear();
-    rev = 0;
-    initialLoaded = false;
-    initialSyncPromise = null;
-    me = null;
-    mePromise = null;
-    handleAuthLost(true);
+    clearAdapterSession();
+    broadcast({ type: 'signed_out' });
+    handleAuthLost(false);
   },
   authLost() {
     handleAuthLost(true);
