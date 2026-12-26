@@ -9,6 +9,6 @@ target = "aarch64"
 read_path = "/healthz"
 idle_memory_kb = 192
 allocs_per_read = 1
-# The Replies server measured 2946 KB before the page port.
-binary_kb = 2960
+# The server with edit history measures 2974 KB. The prototype asset delta is about 25 KB compressed.
+binary_kb = 3008
 rebuild_ms = 1000

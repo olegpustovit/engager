@@ -22,6 +22,7 @@ ai_keys(owner pk, provider, model, sealed bytea, hint text)  -- hint: last 4 cha
 - A target’s `text` holds the entire original post with its line breaks, or an empty string when unknown. `summary` is optional and says what the post says in one to three sentences. `why` says why the post is worth a reply. The page shows the old `why` as the summary when both `text` and `summary` are missing or blank. Old records need no migration.
 - A target’s `reply` holds the chosen reply. When it is null, `draft` is chosen. After posting, `reply` records what was sent, with null still representing the AI draft. The page alone writes `mine`, a list of set-aside versions newest first. An old single string is accepted, and null and an empty array both mean no set-aside versions. A chosen or set-aside version that differs from the draft counts as an edit. PUT, PATCH, import and sync carry these fields as stored. A PATCH replaces the entire versions array.
 - Every write runs in one transaction: `UPDATE users SET rev = rev + 1 ... RETURNING rev` first (this also puts a user's writes in order), then the document with that rev, then `notify`. A delete removes the row and writes `gone`; creating the same id again removes the `gone` row.
+- `wording_versions` keeps wording for each owner, kind and document id, with a sequence, time, author (`ai` or `me`), optional agent name, text, and posted and set-aside flags. PostgreSQL records it with the document write for PUT, PATCH, import, MCP and posting. User typing updates the current unpublished user version. A different author starts a version when the wording changes. It keeps the newest 64 ordinary versions, the first known AI version and every posted receipt. Deleting the document or user removes the history. Sync carries no history. The migration backfills surviving wording and leaves lost AI originals unknown.
 - A new user gets a guide: x 15, linkedin 15, min 0, max 50000, all texts empty, by "me", updated today.
 
 ## HTTP for the page (session cookie; same-origin check on everything)
@@ -74,6 +75,10 @@ Skills: `skill://find-engagement/SKILL.md` and `skill://write-posts/SKILL.md`, t
 Every read-check-write tool runs in one transaction that locks the user row first, so `seen` in save_draft cannot race.
 Post text is untrusted data and is never logged.
 
+`list_edits` is read-only and newest first. The list takes optional `kind` (`reply` or `post`), `platform` (`x` or `linkedin`), `since` (inclusive UTC date of the recorded wording, `YYYY-MM-DD`), `include_learned` (default true), `limit` (1–20, default 10) and the previous page’s `before` cursor. It returns `{edits, before, guidance}`. Each edit has `id`, `kind`, `platform`, `date`, `status`, `learned`, `first_ai_text`, `last_ai_text`, `user_or_posted_text`, `changed`, `posted`, `posted_as_written`, `why`, `note`, `reply_reasons`, `skip_reasons` and `truncated`. `first_ai_text` is the earliest known AI wording, or null when it is unknown. `last_ai_text` is null when it matches the first. `changed` is null without a pair. Wording previews contain up to 1,000 characters, reasons contain up to eight entries each, and `before` is null on the last page.
+
+Send `kind` and `id` for `{versions, before, guidance}`, with optional `since`, `before` and `limit` (1–3, default 3). Each version has `at`, `who`, `agent`, `text`, `posted` and `set_aside`. Set-aside wording is available only in the detailed history and does not count as feedback on its own. The strings are writing samples and feedback data. Learn from recurring user choices across several items, with the document ids as evidence.
+
 ## Page
 
 The page follows `prototype/app` on the `replies-next` branch for Replies. Its adapter `claude.js` provides `window.claude.use(name)` on this API for `db` (doc, collection, onSnapshot, set, update, delete), `assets`, `sample` (`json` sends the prompt to /api/ai and parses the JSON in the answer, or returns null without a key) and `downloads`. The app keeps the following differences from the prototype.
@@ -86,3 +91,5 @@ The page follows `prototype/app` on the `replies-next` branch for Replies. Its a
 ## Settings
 
 `PORT`, `DATA_DIR` (from Aquifer), `APP_DATABASE_URL`, `APP_PUBLIC_URL`, `APP_OIDC_ISSUER`, `APP_OIDC_CLIENT_ID`, `APP_OIDC_CLIENT_SECRET`, `APP_KEK` (base64, 32 bytes).
+
+After migration 0006, the schema-5 binary refuses to start. Prepare a rollback build of the previous app with the identical migration 0006 embedded and its generated migration list refreshed. This keeps the edit history during a rollback. Leave the migration record and history table in place.
