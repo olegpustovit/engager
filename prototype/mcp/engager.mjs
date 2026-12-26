@@ -50,8 +50,8 @@ async function settle(id,d,{url,text,date}){const pl=url?platOf(url):d.plat;if(!
 /* ---------- replies */
 const FULL='The whole post, word for word, with its line breaks. Expand "see more" first. Never a shortened version: when you cannot get all of it, leave this out and send summary',GIST='What the post says, in one to three sentences. It goes next to the full text and does not replace it';
 function whole(text,where){if(text&&/(…|\.{3})?\s*(see|show|read) more\s*$/i.test(text))throw new Fix(where+' ends with "'+text.trim().split(/\s+/).slice(-2).join(' ')+'", so the post is cut off. Expand it and send all of it, or leave text out and send summary.')}
-/* mine: a version the user wrote and set aside while the AI's is chosen */
-const own=t=>t.reply!=null&&t.reply!==t.draft||t.mine!=null&&t.mine!==t.draft;
+/* mine: versions the user wrote and set aside, one text in older records, a list in newer ones */
+const own=t=>t.reply!=null&&t.reply!==t.draft||[].concat(t.mine??[]).some(x=>x!==t.draft);
 const noted=t=>!!((t.fb?.post||[]).length||(t.fb?.reply||[]).length||t.fb?.note?.trim()||t.reply!=null&&t.reply!==t.draft);
 const targetOr=async id=>{const t=await get('targets/'+id);if(!t)throw new Fix('There is no target '+id+'. Call list_targets for current ids.');return{id,...t}};
 const short=t=>({id:t.id,day:t.day,status:t.status||'todo',platform:t.plat,url:t.url,name:t.name,handle:t.handle||'',role:t.role||'',followers:t.fol??null,posted:t.posted||'',summary:t.summary||'',why:t.why||'',draft:t.draft,reply:t.reply??null,edited_by_user:own(t),feedback:[...(t.fb?.post||[]),...(t.fb?.reply||[]),t.fb?.note].filter(x=>x?.trim()),learned:!!t.learned});
