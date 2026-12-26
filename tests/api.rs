@@ -1324,6 +1324,32 @@ fn oauth_migration_matches_the_pinned_engine() {
 }
 
 #[test]
+fn groq_migration_preserves_existing_keys_and_keeps_the_provider_constraint() {
+    let db = Scratch::new();
+    let url = db.url.clone();
+    mote_pg::test::run(async move |_| {
+        let mut pg = Pg::connect(&url).await?;
+        let schema_seven = [
+            SCHEMA_FIVE,
+            &[
+                (6, include_str!("../migrations/0006_wording_versions.sql")),
+                (7, include_str!("../migrations/0007_proofread.sql")),
+            ],
+        ]
+        .concat();
+        assert_eq!(mote_pg::migrate(&mut pg, &schema_seven).await?, 7);
+        pg.batch("INSERT INTO users (subject, email, name) VALUES ('fixture', 'person@example.test', 'Fixture')")
+            .await?;
+        pg.batch("INSERT INTO ai_keys VALUES (1, 'anthropic', 'chat', decode('0102', 'hex'), '0001')").await?;
+        assert!(pg.batch("UPDATE ai_keys SET provider = 'groq' WHERE owner = 1").await.is_err());
+        Ok(())
+    });
+    let _app = App::start(&db);
+    db.sql("DO $$ BEGIN IF NOT EXISTS (SELECT FROM ai_keys WHERE owner=1 AND provider='anthropic' AND model='chat' AND sealed=decode('0102', 'hex') AND hint='0001') THEN RAISE EXCEPTION 'stored key changed'; END IF; END $$");
+    db.sql("UPDATE ai_keys SET provider='groq', model='openai/gpt-oss-20b' WHERE owner=1; DO $$ BEGIN UPDATE ai_keys SET provider='unknown' WHERE owner=1; RAISE EXCEPTION 'unknown provider accepted'; EXCEPTION WHEN check_violation THEN NULL; END $$");
+}
+
+#[test]
 fn consent_styles_only_reference_served_page_assets() {
     let db = Scratch::new();
     let app = App::start(&db);

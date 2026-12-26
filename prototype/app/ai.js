@@ -1,12 +1,12 @@
 'use strict';
 /* The AI behind Proofread. In this design preview no real key is ever accepted: the only keys that exist are the examples below, and they open nothing. */
 const AI=(()=>{
- const PROV={anthropic:{name:'Anthropic',get:'https://platform.claude.com/settings/keys',bill:'https://platform.claude.com/settings/billing',models:['claude-sonnet-5-6','claude-opus-5-6','claude-haiku-5-5'],ex:'sk-ant-example-preview-4f2a'},openai:{name:'OpenAI',get:'https://platform.openai.com/api-keys',bill:'https://platform.openai.com/settings/organization/billing',models:['gpt-5.4-mini','gpt-5.4','o4-mini'],ex:'sk-proj-example-preview-7c1e'},openrouter:{name:'OpenRouter',get:'https://openrouter.ai/settings/keys',bill:'https://openrouter.ai/settings/credits',models:['anthropic/claude-sonnet-5-6','openai/gpt-5.4-mini'],ex:'sk-or-example-preview-9b30'}};
+ const PROV={anthropic:{name:'Anthropic',get:'https://platform.claude.com/settings/keys',bill:'https://platform.claude.com/settings/billing',models:['claude-sonnet-5-6','claude-opus-5-6','claude-haiku-5-5'],ex:'sk-ant-example-preview-4f2a'},openai:{name:'OpenAI',get:'https://platform.openai.com/api-keys',bill:'https://platform.openai.com/settings/organization/billing',models:['gpt-5.4-mini','gpt-5.4','o4-mini'],ex:'sk-proj-example-preview-7c1e'},openrouter:{name:'OpenRouter',get:'https://openrouter.ai/settings/keys',bill:'https://openrouter.ai/settings/credits',models:['anthropic/claude-sonnet-5-6','openai/gpt-5.4-mini'],ex:'sk-or-example-preview-9b30'},groq:{name:'Groq',get:'https://console.groq.com/keys',bill:'https://console.groq.com/settings/billing',models:['openai/gpt-oss-20b','openai/gpt-oss-120b'],ex:'gsk_example_preview_1d2b'}};
  /* only for looking at the states: ?try=slow|key|credit|busy|offline|newkey|nocredit|unreachable. Each one fails the first time and works when it is tried again. */
  let TRY=new URLSearchParams(location.search).get('try')||'';
  const fail=code=>Object.assign(new Error(code),{code}),wait=(ms,signal)=>new Promise((ok,no)=>{const t=setTimeout(ok,ms);signal?.addEventListener('abort',()=>{clearTimeout(t);no(fail('cancelled'))})});
  let on=disk.get('ai');
- const detect=k=>/^sk-ant-/.test(k)?'anthropic':/^sk-or-/.test(k)?'openrouter':/^sk-/.test(k)?'openai':null;
+ const detect=k=>/^sk-ant-/.test(k)?'anthropic':/^sk-or-/.test(k)?'openrouter':/^sk-/.test(k)?'openai':/^gsk_/.test(k)?'groq':null;
  async function add(provider,key,signal){await wait(900,signal);const t={unreachable:'offline',newkey:'key',nocredit:'credit'}[TRY];if(t)TRY='';if(!navigator.onLine)throw fail('offline');if(t||detect(key)!==provider)throw fail(t||'key');on={provider,model:PROV[provider].models[0],hint:key.slice(-4)};disk.set('ai',on);return on}
  const drop=()=>{on=null;disk.set('ai',null)},model=m=>{on.model=m;disk.set('ai',on)},restore=a=>on=a;
  /* prepared answers, by line and by sentence, so an edited sample is still checked where it is unchanged */

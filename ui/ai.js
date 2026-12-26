@@ -5,10 +5,11 @@ const AI=(()=>{
   anthropic:{name:'Anthropic',get:'https://platform.claude.com/settings/keys',bill:'https://platform.claude.com/settings/billing'},
   openai:{name:'OpenAI',get:'https://platform.openai.com/api-keys',bill:'https://platform.openai.com/settings/organization/billing'},
   openrouter:{name:'OpenRouter',get:'https://openrouter.ai/settings/keys',bill:'https://openrouter.ai/settings/credits'},
+  groq:{name:'Groq',get:'https://console.groq.com/keys',bill:'https://console.groq.com/settings/billing'},
  };
  const fail=code=>Object.assign(new Error(code),{code});
  let modelsList=[];
- const detect=k=>/^sk-ant-/.test(k)?'anthropic':/^sk-or-/.test(k)?'openrouter':/^sk-/.test(k)?'openai':null;
+ const detect=k=>/^sk-ant-/.test(k)?'anthropic':/^sk-or-/.test(k)?'openrouter':/^sk-/.test(k)?'openai':/^gsk_/.test(k)?'groq':null;
  async function add(provider,key,signal){
   const r=await window.engager.saveAiKey({provider,key},signal);
   modelsList=Array.isArray(r?.models)?r.models:(r?.ai?.model?[r.ai.model]:[]);

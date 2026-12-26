@@ -42,6 +42,7 @@ const PROVIDERS: Record<string, string[]> = {
   anthropic: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"],
   openai: ["gpt-5.4-mini", "gpt-5.4", "o4-mini"],
   openrouter: ["anthropic/claude-sonnet-5-6", "openai/gpt-5.4-mini"],
+  groq: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
 };
 
 function todayIso(): string {

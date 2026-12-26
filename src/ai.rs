@@ -23,6 +23,7 @@ enum Provider {
     Anthropic,
     OpenAi,
     OpenRouter,
+    Groq,
 }
 
 impl Provider {
@@ -31,6 +32,7 @@ impl Provider {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
             Self::OpenRouter => "openrouter",
+            Self::Groq => "groq",
         }
     }
 
@@ -39,6 +41,7 @@ impl Provider {
             "anthropic" => Self::Anthropic,
             "openai" => Self::OpenAi,
             "openrouter" => Self::OpenRouter,
+            "groq" => Self::Groq,
             _ => return None,
         })
     }
@@ -48,6 +51,7 @@ impl Provider {
             Self::Anthropic => "api.anthropic.com",
             Self::OpenAi => "api.openai.com",
             Self::OpenRouter => "openrouter.ai",
+            Self::Groq => "api.groq.com",
         }
     }
 
@@ -56,6 +60,7 @@ impl Provider {
             Self::Anthropic => "/v1/models?limit=1000",
             Self::OpenAi => "/v1/models",
             Self::OpenRouter => "/api/v1/models/user",
+            Self::Groq => "/openai/v1/models",
         }
     }
 
@@ -64,8 +69,27 @@ impl Provider {
             Self::Anthropic => ("/v1/messages", b",\"max_tokens\":8000"),
             Self::OpenAi => ("/v1/chat/completions", b",\"max_completion_tokens\":8000,\"store\":false"),
             Self::OpenRouter => ("/api/v1/chat/completions", b",\"max_tokens\":8000"),
+            Self::Groq => ("/openai/v1/chat/completions", b",\"max_completion_tokens\":8000"),
         }
     }
+}
+
+const GROQ_20B: &str = "openai/gpt-oss-20b";
+const GROQ_120B: &str = "openai/gpt-oss-120b";
+
+fn completion_body(provider: Provider, model: &str, prompt: &str) -> Vec<u8> {
+    let mut input = b"{\"model\":".to_vec();
+    j::str(&mut input, model.as_bytes());
+    input.extend_from_slice(provider.completion().1);
+    if matches!(provider, Provider::Groq)
+        && matches!(model, GROQ_20B | GROQ_120B | "qwen/qwen3.8-27b" | "meta-models/muse-spark-open")
+    {
+        input.extend_from_slice(br#", "reasoning_effort":"low","include_reasoning":false"#);
+    }
+    input.extend_from_slice(b",\"messages\":[{\"role\":\"user\",\"content\":");
+    j::str(&mut input, prompt.as_bytes());
+    input.extend_from_slice(b"}]}");
+    input
 }
 
 fn field<'a>(input: &'a [u8], name: &str) -> Option<Val<'a>> {
@@ -132,6 +156,7 @@ fn failure(provider: Provider, status: u16, body: &[u8]) -> Failure {
         (Provider::Anthropic, 429) => raw(error(), "details")
             .and_then(|d| string(d, "error_code"))
             .is_some_and(|s| s == "enforced_spend_limit_reached"),
+        (Provider::Groq, 400) => string(error(), "code").is_some_and(|s| s == "blocked_api_access"),
         (Provider::OpenAi, 429) => string(error(), "code").is_some_and(|s| {
             matches!(
                 s.as_ref(),
@@ -153,6 +178,7 @@ fn failure(provider: Provider, status: u16, body: &[u8]) -> Failure {
     match status {
         401 | 403 => Failure::BadKey,
         402 => Failure::NoCredit,
+        498 if matches!(provider, Provider::Groq) => Failure::Unreachable,
         408 | 500..=599 => Failure::Unreachable,
         429 => Failure::RateLimited,
         _ => Failure::Provider,
@@ -167,7 +193,7 @@ fn provider_response(
     let limit = match (provider, status) {
         (_, 200) => 8 << 20,
         // Only these statuses need the provider's error body, and only for classification.
-        (Provider::Anthropic, 400 | 429) | (Provider::OpenAi, 429) => 8 << 10,
+        (Provider::Anthropic, 400 | 429) | (Provider::OpenAi, 429) | (Provider::Groq, 400) => 8 << 10,
         _ => 0,
     };
     let mut response = response.limit(limit);
@@ -262,7 +288,7 @@ fn prompt_text(provider: Provider, input: &[u8]) -> Option<String> {
             true
         })?;
     }
-    (!text.is_empty()).then_some(text)
+    (!text.trim().is_empty()).then_some(text)
 }
 
 enum KeyChange<'a> {
@@ -441,14 +467,8 @@ pub async fn complete(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
         }
         Err(e) => return database_error(&e),
     };
-    let (path, token_limit) = key.provider.completion();
-    let mut input = b"{\"model\":".to_vec();
-    j::str(&mut input, key.model.as_bytes());
-    input.extend_from_slice(token_limit);
-    input.extend_from_slice(b",\"messages\":[{\"role\":\"user\",\"content\":");
-    j::str(&mut input, prompt.as_bytes());
-    input.extend_from_slice(b"}]}");
-    let call = rt::timeout(DIAL_TIME, request(key.provider, &key.key, path, Some(input)));
+    let input = completion_body(key.provider, &key.model, &prompt);
+    let call = rt::timeout(DIAL_TIME, request(key.provider, &key.key, key.provider.completion().0, Some(input)));
     let result = match connected_result(c.while_connected(call).await) {
         Ok(result) => result,
         Err(failure) => return failure.reply(),
@@ -493,9 +513,32 @@ fn extracts_provider_text_without_exposing_other_fields() {
     let anthropic = br#"{"content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Hello"},{"type":"text","text":" world"}]}"#;
     assert_eq!(prompt_text(Provider::Anthropic, anthropic).as_deref(), Some("Hello world"));
     let chat = br#"{"choices":[{"message":{"content":"Hello world","reasoning":"private"}},{"message":{"content":"ignored"}}]}"#;
-    for provider in [Provider::OpenAi, Provider::OpenRouter] {
+    for provider in [Provider::OpenAi, Provider::OpenRouter, Provider::Groq] {
         assert_eq!(prompt_text(provider, chat).as_deref(), Some("Hello world"));
         assert!(prompt_text(provider, br#"{"choices":[{"message":{"content":null}}]}"#).is_none());
+        assert!(prompt_text(provider, br#"{"choices":[{"message":{"content":" ","reasoning":"private"}}]}"#).is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn groq_completion_body_uses_supported_reasoning_fields() {
+    assert_eq!(Provider::Groq.host(), "api.groq.com");
+    assert_eq!(Provider::Groq.models(), "/openai/v1/models");
+    assert_eq!(Provider::Groq.completion().0, "/openai/v1/chat/completions");
+    for model in [GROQ_20B, GROQ_120B] {
+        let body = completion_body(Provider::Groq, model, "One line\nTwo lines");
+        assert_eq!(string(&body, "model").as_deref(), Some(model));
+        assert!(matches!(field(&body, "max_completion_tokens"), Some(Val::Num("8000"))));
+        assert_eq!(string(&body, "reasoning_effort").as_deref(), Some("low"));
+        assert!(matches!(field(&body, "include_reasoning"), Some(Val::Bool(false))));
+        assert!(field(&body, "reasoning_format").is_none());
+        assert_eq!(raw(&body, "messages"), Some(br#"[{"role":"user","content":"One line\nTwo lines"}]"#.as_slice()));
+    }
+    for (provider, model) in [(Provider::Groq, "llama-3.1-8b-instant"), (Provider::OpenRouter, GROQ_20B)] {
+        let body = completion_body(provider, model, "Hello");
+        assert!(field(&body, "reasoning_effort").is_none());
+        assert!(field(&body, "include_reasoning").is_none());
     }
 }
 
@@ -560,6 +603,20 @@ fn provider_errors_through_http() {
             (Provider::OpenRouter, 200, r#"{"error":{"code":429,"message":"Private details"}}"#, Failure::RateLimited),
             (Provider::OpenRouter, 502, "{}", Failure::Unreachable),
             (Provider::OpenRouter, 422, "{}", Failure::Provider),
+            (Provider::Groq, 401, "{}", Failure::BadKey),
+            (Provider::Groq, 403, "{}", Failure::BadKey),
+            (Provider::Groq, 402, "{}", Failure::NoCredit),
+            (
+                Provider::Groq,
+                400,
+                r#"{"error":{"code":"blocked_api_access","message":"Private details"}}"#,
+                Failure::NoCredit,
+            ),
+            (Provider::Groq, 400, "{}", Failure::Provider),
+            (Provider::Groq, 429, "{}", Failure::RateLimited),
+            (Provider::Groq, 498, "{}", Failure::Unreachable),
+            (Provider::Groq, 503, "{}", Failure::Unreachable),
+            (Provider::Groq, 422, "{}", Failure::Provider),
         ] {
             for (method, path) in [("GET", provider.models()), ("POST", provider.completion().0)] {
                 let listener = TcpListener::bind("127.0.0.1:0").unwrap();

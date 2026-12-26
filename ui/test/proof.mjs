@@ -372,6 +372,63 @@ const T = {
   },
 
   // Real key step & key safety: password field, show/hide, sent once to PUT /api/ai/key, cleared after any answer, never stored anywhere
+  async groq() {
+    for (const [width, height] of [[390, 844], [1440, 736]]) {
+      const p = await open({ w: width, h: height, touch: width === 390 });
+      await to(p, 'Jonas');
+      await p.click('#pf [data-a=pfrun]');
+      assert.deepEqual(await p.locator('.ks [data-a=kprov]').allTextContents(), ['Anthropic', 'OpenAI', 'OpenRouter', 'Groq']);
+      assert.match(await p.locator('.ks #kmsg').textContent(), /Groq is fastest/);
+      await p.locator('#kin').fill('gsk_fixture_0001');
+      assert.match(await p.locator('.ks #kmsg').textContent(), /looks like a Groq key/);
+      await p.click('.ks [data-v=groq]');
+      assert.match(await p.locator('.ks #kmsg').textContent(), /This is a Groq key/);
+      assert.equal(await p.locator('.ks #kget a').getAttribute('href'), 'https://console.groq.com/keys');
+      await p.evaluate(() => document.fonts.ready);
+      const fits = await p.locator('.ks').evaluate((card) => {
+        const box = card.getBoundingClientRect();
+        return [...card.querySelectorAll('button, a, input')].every((item) => {
+          const r = item.getBoundingClientRect();
+          return r.left >= box.left && r.right <= box.right && r.bottom <= box.bottom + 1;
+        });
+      });
+      assert(fits, 'key step fits at ' + width + '×' + height);
+      await p.context().close();
+    }
+
+    const p = await open({ key: 1, allowConsoleError: true });
+    await p.evaluate(() => show('guide'));
+    await p.click('#kguide [data-a=kswap]');
+    await p.click('#kguide [data-v=groq]');
+    await p.fill('#kin', 'gsk_fixture_no-credit');
+    await p.click('#kgo');
+    await p.waitForSelector('#kmsg.bad');
+    assert.equal(await p.locator('#kmsg a').getAttribute('href'), 'https://console.groq.com/settings/billing');
+    assert.deepEqual((await h.state()).ai, AI_ANTH);
+    assert((await p.request.post(h.baseUrl + '/api/ai', { data: { prompt: 'Check the old key.' } })).ok());
+
+    await p.fill('#kin', 'gsk_fixture_0002');
+    await p.click('#kgo');
+    await p.waitForSelector('#ksaved');
+    assert.match(await p.locator('#ksaved').textContent(), /Groq key ending in 0002/);
+    assert.deepEqual(await p.locator('#kguide select option').evaluateAll(options => options.map(o => o.value)),
+      ['openai/gpt-oss-20b', 'openai/gpt-oss-120b']);
+    await p.locator('#kguide select').selectOption('openai/gpt-oss-120b');
+    await p.waitForFunction(() => AI.on?.model === 'openai/gpt-oss-120b');
+    await p.evaluate(() => show('replies'));
+    await to(p, 'Jonas');
+    const before = await val(p);
+    const expected = answers[before];
+    await h.ai({ mode: 'fixed', fixedText: '' });
+    await p.click('#pf [data-a=pfrun]');
+    await p.waitForFunction(() => document.querySelector('#pfs').textContent.includes('No useful answer'));
+    assert.equal(await val(p), before);
+    await h.ai({ fixedText: 'Here are the changes {draft}:\n' + JSON.stringify({ lines: expected.text.split('\n'), notes: expected.notes }) + '\nDone.' });
+    await run(p);
+    assert.equal(await val(p), expected.text);
+    return p;
+  },
+
   async key() {
     const p = await open({ key: 0, allowConsoleError: true });
     await w(p, 300);

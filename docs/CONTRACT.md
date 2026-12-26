@@ -41,7 +41,7 @@ ai_keys(owner pk, provider, model, sealed bytea, hint text)  -- hint: last 4 cha
 | `POST /api/files` | raw body, `content-type`, `x-file-name` (percent-encoded). image/*, video/*, application/pdf; 20 MB a file, 1 GB a user. 200 `{"id","contentType","sizeBytes"}` |
 | `GET /_blob/{id}` | owner only, ranges, `nosniff`, `content-security-policy: sandbox; default-src 'none'`, download for anything but raster images, SVG, video and pdf. SVG is served inline as an image under that policy |
 | `DELETE /api/files/{id}` | 200 |
-| `PUT /api/ai/key` | `{"provider":"anthropic|openai|openrouter","key"}` validates the key against the provider catalog, selects a text chat model and stores the key sealed. `{"model"}` alone changes the model for the stored key after checking the same catalog. Both return `{"model","models":["id",...]}`. An initial save may also specify a model from the catalog. The key is never returned or logged. |
+| `PUT /api/ai/key` | `{"provider":"anthropic|openai|openrouter|groq","key"}` validates the key against the provider catalog, selects a text chat model and stores the key sealed. `{"model"}` alone changes the model for the stored key after checking the same catalog. Both return `{"model","models":["id",...]}`. An initial save may also specify a model from the catalog. The key is never returned or logged. |
 | `DELETE /api/ai/key`, `GET /api/ai/models` | GET returns `{"models":["id",...]}` for the stored key. Model lists contain up to 200 text chat IDs, newest first. The save response includes the selected model even when it would fall outside the newest 200. |
 | `POST /api/ai` | `{"prompt"}` up to 100 KB; sends it to the user's provider and model, at most 8,000 output tokens, 90 s; 200 `{"text"}`. Hanging up stops the provider call. 20 a minute a user |
 | `GET /api/connections`, `DELETE /api/connections/{id}` | agents allowed over OAuth: `[{"id","name","created","lastUsed"}]` |
@@ -53,7 +53,7 @@ A correction or undo uses one PATCH with the new wording, the complete proof obj
 
 AI failures have only `{"error":code}`. Common failures for the key check and completion are `no_key` (409), `bad_key` (422, provider 401 or 403), `no_credit` (402), `rate_limited` (429), `unreachable` (503), and `provider` (502). Responses and logs contain no provider errors or credential text. A rejected or unavailable key check leaves the stored key as it was. A completion failure never deletes the stored key.
 
-AI model defaults use the catalog returned for the key. Anthropic prefers the newest Sonnet by the catalog's model line. OpenAI prefers the newest rolling Sol model. OpenRouter prefers its general Auto Router. When the preferred model is unavailable, the newest eligible text chat model is used. The Connections form asks for a provider and key, then offers the returned models in a picker.
+AI model defaults use the catalog returned for the key. Anthropic prefers the newest Sonnet by the catalog's model line. OpenAI prefers the newest rolling Sol model. OpenRouter prefers its general Auto Router. Groq prefers GPT OSS 20B, then GPT OSS 120B. When the preferred models are unavailable, the newest eligible text chat model is used. Groq keys are checked against the models endpoint with Bearer authentication. GPT OSS completions use low reasoning effort and omit reasoning from the response. The Connections form asks for a provider and key, then offers the returned models in a picker.
 
 Page answers carry `content-security-policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `referrer-policy: same-origin`, `x-content-type-options: nosniff`.
 
@@ -100,3 +100,5 @@ The page follows `prototype/app` on the `replies-next` branch for Replies. Its a
 After migration 0006, the schema-5 binary refuses to start. Prepare a rollback build of the previous app with the identical migration 0006 embedded and its generated migration list refreshed. This keeps the edit history during a rollback. Leave the migration record and history table in place.
 
 After migration 0007, use the schema-7 rollback build of e9a85a3. Old pages leave proof metadata alone when typing. Older agents still apply their old edit rules. The schema-7 history continues through the rollback.
+
+Migration 0008 widens the AI provider constraint to include Groq and preserves existing keys. Use the schema-8 rollback build of c8cec1b after this migration. That build starts with Groq keys stored and cannot use them until the Groq release is restored.
