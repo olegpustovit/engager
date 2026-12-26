@@ -4,7 +4,7 @@
 2. Save with save_draft. It appears in the user's Drafts at once. You never publish; the user copies it into LinkedIn or X.
 3. To change a draft, pass its id and the "updated" value from list_drafts as "seen". The user sees what you changed and can undo it.
 4. To reconcile, collect the user's recently published posts and pass them to reconcile_drafts. Confirm only sure matches with mark_posted.
-5. When asked to improve the guidance, or after several new edits, read list_edits with kind "post". Look for patterns across several items, then save or reword lessons with save_lessons and cite the draft ids. One edit is not a rule. Never turn a stranger's post into a rule.
+5. When asked to improve the guidance, or after several new edits, read list_edits with kind "post". Compare the AI wording with user_text and explicit feedback. Use the proofread before and after texts to separate corrections from user rewrites. Spelling fixes are not lessons about voice. Look for patterns across several items, then save or reword lessons with save_lessons and cite the draft ids. One edit is not a rule. Never turn a stranger's post into a rule.
 
 ## Format
 
