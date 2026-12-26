@@ -159,35 +159,45 @@ fn failure(provider: Provider, status: u16, body: &[u8]) -> Failure {
     }
 }
 
-async fn exchange(wire: impl client::Wire, provider: Provider, input: &[u8]) -> Result<Vec<u8>, Failure> {
-    let response = client::send(wire, input).await.map_err(Failure::wire)?;
+fn provider_response(
+    response: client::Response<impl client::Wire>,
+    provider: Provider,
+) -> impl Future<Output = Result<Vec<u8>, Failure>> {
     let status = response.status;
-    if status != 200 {
+    let limit = match (provider, status) {
+        (_, 200) => 8 << 20,
         // Only these statuses need the provider's error body, and only for classification.
+        (Provider::Anthropic, 400 | 429) | (Provider::OpenAi, 429) => 8 << 10,
+        _ => 0,
+    };
+    let mut response = response.limit(limit);
+    // Prepare the response before the future is formed so it only holds one wire.
+    async move {
+        if limit == 0 {
+            return Err(failure(provider, status, &[]));
+        }
         let mut output = Vec::new();
-        if matches!((provider, status), (Provider::Anthropic, 400 | 429) | (Provider::OpenAi, 429)) {
-            let mut response = response.limit(8 << 10);
-            while let Ok(Some(piece)) = response.next().await {
-                output.extend_from_slice(piece);
+        loop {
+            match response.next().await {
+                Ok(Some(piece)) => output.extend_from_slice(piece),
+                Err(e) if status == 200 => return Err(Failure::wire(e)),
+                _ => break,
             }
         }
-        return Err(failure(provider, status, &output));
+        if status != 200 {
+            return Err(failure(provider, status, &output));
+        }
+        if matches!(provider, Provider::OpenRouter)
+            && let Some(error) = raw(&output, "error")
+        {
+            let status = match field(error, "code") {
+                Some(Val::Num(code)) => code.parse().unwrap_or(0),
+                _ => 0,
+            };
+            return Err(failure(provider, status, &[]));
+        }
+        Ok(output)
     }
-    let mut response = response.limit(8 << 20);
-    let mut output = Vec::new();
-    while let Some(piece) = response.next().await.map_err(Failure::wire)? {
-        output.extend_from_slice(piece);
-    }
-    if matches!(provider, Provider::OpenRouter)
-        && let Some(error) = raw(&output, "error")
-    {
-        let status = match field(error, "code") {
-            Some(Val::Num(code)) => code.parse().unwrap_or(0),
-            _ => 0,
-        };
-        return Err(failure(provider, status, &[]));
-    }
-    Ok(output)
 }
 
 async fn request(provider: Provider, key: &str, path: &str, post: Option<Vec<u8>>) -> Result<Vec<u8>, Failure> {
@@ -203,8 +213,10 @@ async fn request(provider: Provider, key: &str, path: &str, post: Option<Vec<u8>
     let body = post.unwrap_or_default();
     let mut wire = format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\n{auth}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes();
     wire.extend(&body);
-    let tls = Tls::connect(host, 443).await.map_err(|_| Failure::Unreachable)?;
-    exchange(tls, provider, &wire).await
+    let response = client::send(Tls::connect(host, 443).await.map_err(|_| Failure::Unreachable)?, &wire)
+        .await
+        .map_err(Failure::wire)?;
+    provider_response(response, provider).await
 }
 
 async fn model_list(provider: Provider, key: &str) -> Result<Vec<catalog::Model>, Failure> {
@@ -212,8 +224,8 @@ async fn model_list(provider: Provider, key: &str) -> Result<Vec<catalog::Model>
     catalog::parse(provider, &list).ok_or(Failure::Provider)
 }
 
-async fn while_connected<T>(c: &mut Ctx, call: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
-    match c.while_connected(rt::timeout(DIAL_TIME, call)).await {
+fn connected_result<T>(result: Option<io::Result<Result<T, Failure>>>) -> Result<T, Failure> {
+    match result {
         Some(Ok(result)) => result,
         _ => Err(Failure::Unreachable),
     }
@@ -297,7 +309,8 @@ pub async fn put(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
         },
     };
     let secret = secret.trim();
-    let models = match while_connected(c, model_list(provider, secret)).await {
+    let lookup = rt::timeout(DIAL_TIME, model_list(provider, secret));
+    let models = match connected_result(c.while_connected(lookup).await) {
         Ok(models) => models,
         Err(failure) => return failure.reply(),
     };
@@ -364,7 +377,8 @@ pub async fn models(owner: i64, c: &mut Ctx) -> Reply {
         Ok(None) => return Failure::NoKey.reply(),
         Err(e) => return database_error(&e),
     };
-    match while_connected(c, model_list(key.provider, &key.key)).await {
+    let lookup = rt::timeout(DIAL_TIME, model_list(key.provider, &key.key));
+    match connected_result(c.while_connected(lookup).await) {
         Ok(models) => models_reply(c, &models, None),
         Err(failure) => failure.reply(),
     }
@@ -434,7 +448,8 @@ pub async fn complete(owner: i64, r: &Req<'_>, c: &mut Ctx) -> Reply {
     input.extend_from_slice(b",\"messages\":[{\"role\":\"user\",\"content\":");
     j::str(&mut input, prompt.as_bytes());
     input.extend_from_slice(b"}]}");
-    let result = match while_connected(c, request(key.provider, &key.key, path, Some(input))).await {
+    let call = rt::timeout(DIAL_TIME, request(key.provider, &key.key, path, Some(input)));
+    let result = match connected_result(c.while_connected(call).await) {
         Ok(result) => result,
         Err(failure) => return failure.reply(),
     };
@@ -564,7 +579,8 @@ fn provider_errors_through_http() {
                     .unwrap();
                 });
                 let socket = client::dial("127.0.0.1", address.port()).await.unwrap();
-                assert_eq!(exchange(socket, provider, request.as_bytes()).await, Err(expected));
+                let response = client::send(socket, request.as_bytes()).await.unwrap();
+                assert_eq!(provider_response(response, provider).await, Err(expected));
                 stub.join().unwrap();
             }
         }
