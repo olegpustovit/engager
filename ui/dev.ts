@@ -726,26 +726,32 @@ const server = Bun.serve({
         const hasProofBase = Object.prototype.hasOwnProperty.call(patch, "proof_base");
         const proofBase = patch.proof_base;
         if (hasProofBase) delete patch.proof_base;
-        const oldProofAt = existing.body.proof?.at ?? null;
-        const newProofAt = patch.proof && typeof patch.proof === "object" ? patch.proof.at ?? null : null;
-        const hasNewProofAt = (kind === "targets" || kind === "drafts") && patch.proof != null && newProofAt !== oldProofAt;
-
-        const merged = jsonbNorm(deepMerge(existing.body, patch));
-        const bodyErr = validateDocBody(kind, merged, patch);
+        const previewMerged = jsonbNorm(deepMerge(existing.body, patch));
+        const bodyErr = validateDocBody(kind, previewMerged, patch);
         if (bodyErr) return errResp(400, "invalid_body", bodyErr);
         if (state.writeDelayMs > 0) await new Promise((r) => setTimeout(r, state.writeDelayMs));
 
         // Re-read current stored doc after delay to model real DB row-lock check
         const latest = state.docs[kind].get(id);
         if (!latest) return errResp(404, "not_found", "Document not found.");
+        const finalBody = jsonbNorm(deepMerge(latest.body, patch));
         const storedText = chosenText(kind, latest.body);
-        const sentText = chosenText(kind, merged);
+        const sentText = chosenText(kind, finalBody);
+        const oldProofAt = latest.body.proof?.at ?? null;
+        const newProofAt = patch.proof && typeof patch.proof === "object" ? patch.proof.at ?? null : null;
+        const hasNewProofAt = (kind === "targets" || kind === "drafts") && patch.proof != null && newProofAt !== oldProofAt;
+
+        // Idempotent replay (keepalive + resend on load): identical text & proof answers 200 without bumping rev
+        if (
+          (kind === "targets" || kind === "drafts") &&
+          hasProofBase &&
+          storedText === sentText &&
+          JSON.stringify(latest.body.proof ?? null) === JSON.stringify(finalBody.proof ?? null)
+        ) {
+          return json({ rev: state.rev });
+        }
 
         if (hasNewProofAt) {
-          // Idempotent replay (keepalive + resend on load): identical text & proof answers 200 without bumping rev
-          if (storedText === sentText && JSON.stringify(latest.body.proof ?? null) === JSON.stringify(merged.proof ?? null)) {
-            return json({ rev: state.rev });
-          }
           if (!hasProofBase || typeof proofBase !== "string") {
             return errResp(400, "invalid_body", "proof_base is required with a new proof.at.");
           }
@@ -756,7 +762,6 @@ const server = Bun.serve({
             return json({ error: "proof_conflict" }, 409);
           }
         }
-        const finalBody = jsonbNorm(deepMerge(latest.body, patch));
         state.rev++;
         state.docs[kind].set(id, { body: finalBody, rev: state.rev });
         broadcastRev(state.rev);
