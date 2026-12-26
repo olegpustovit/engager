@@ -108,7 +108,7 @@ const isDark=()=>{const t=document.documentElement.dataset.theme;return t?t==='d
 const petal=(i,n)=>{const f=Math.sqrt((i+.6)/Math.max(n,6)),a=i*2.399963+.6,len=.30+.62*f;return{a,len,w:.13+.17*f,x:Math.cos(a)*len*.70,y:Math.sin(a)*len*.70}};
 function Bloom(cv){const G=program(cv,BLOOM_FS);let cells=[],inn=calm.matches?1:0,innV=0,p=0,hit=[0,0,0,0],m=[0,0],mt=[0,0],T=Math.random()*40+10;
  return{ok:!!G,cells:()=>cells,
-  set(st){const n=Math.min(st.length,40);if(cells.length!==n){const old=cells;cells=Array.from({length:n},(_,i)=>{return{...petal(i,n),l:old[i]?.l||0,lv:0,s:old[i]?.s||0,sv:0,tl:0,ts:0}})}st.slice(0,40).forEach((v,i)=>{cells[i].tl=v==='done'?1:0;cells[i].ts=v==='skipped'?1:0});if(calm.matches)cells.forEach(c=>{c.l=c.tl;c.s=c.ts})},
+  set(st){const n=Math.min(st.length,40);if(cells.length!==n){const old=cells;cells=Array.from({length:n},(_,i)=>{return{...petal(i,n),l:old[i]?.l||0,lv:0,s:old[i]?.s||0,sv:0,tl:0,ts:0}})}st.slice(0,40).forEach((v,i)=>{cells[i].tl=v==='done'?1:v==='edited'?.36:0;cells[i].ts=v==='skipped'?1:0});if(calm.matches)cells.forEach(c=>{c.l=c.tl;c.s=c.ts})},
   hold(i,on){if(cells[i])cells[i].hold=on},
   hit(i,a=1){const c=cells[i];if(c&&!calm.matches)hit=[c.x,c.y,a,0]},
   look(x,y){mt=[x,y]},
