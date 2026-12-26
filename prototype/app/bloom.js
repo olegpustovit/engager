@@ -1,5 +1,5 @@
 'use strict';
-/* The day's batch as one living thing. Each reply lights it from inside, each skip leaves a dark bubble. */
+/* The day's batch as one living thing. Each reply lights it from inside, each skip folds its petal. */
 const NOISE=`
 float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*f*(f*(f*6.-15.)+10.);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
@@ -10,7 +10,7 @@ in vec2 a;void main(){gl_Position=vec4(a,0,1);}`;
 const BLOOM_FS=`#version 300 es
 precision highp float;out vec4 o;uniform vec2 uR;uniform float uT,uP,uIn,uDark;uniform vec4 uH;uniform vec2 uM;uniform int uN;uniform vec4 C[40];uniform vec4 D[40];
 `+NOISE+`
-/* C: bubble x, y, light, bubble size. D: angle, length, width, open */
+/* C: x, y, light, folded. D: angle, length, width, open */
 void main(){
   vec2 p=(gl_FragCoord.xy*2.-uR)/uR.y*1.13;vec2 raw=p;
   vec2 q=p-uH.xy;float rr=length(q);p+=q/(rr+.03)*uH.z*.045*sin(rr*13.-uH.w*9.)*exp(-rr*2.);
@@ -63,6 +63,7 @@ void main(){
       c*=mix(.86,1.04,curl)*mix(.94,1.03,vein);
       float rim=pow(1.-inside,3.);c=mix(c,mix(vec3(.97,.97,1.),vec3(1.,.74,.62),lit),rim*.55);
     }
+    float sk=min(1.,C[j].w);c=mix(c,uDark>.5?mix(vec3(.30,.31,.42),vec3(.62,.62,.74),xx):mix(vec3(.74,.75,.86),vec3(.93,.93,.97),xx),sk*.92);c*=1.-sk*.16*smoothstep(.10,.0,abs(y-.05));
     float op=a*mix(uDark>.5?.80:.72,.90,lit);
     col=mix(col,c,op);al=al+op*(1.-al);
     /* light escaping from lit petals into what lies around them */
@@ -74,11 +75,6 @@ void main(){
   /* pollen */
   vec2 gp=raw*30.;vec2 id=floor(gp);float hh=h(id);if(hh>.93){vec2 o2=fract(gp)-.5-(vec2(h(id+3.),h(id+7.))-.5)*.7;float r2=.05+.09*h(id+11.);float s=smoothstep(r2,r2*.2,length(o2))*(.5+.5*sin(uT*1.1+hh*90.))*smoothstep(1.,.3,length(raw));col+=s*al*(uDark>.5?vec3(.85,.9,.55)*.6:vec3(1.)*.5);}
   float pa=al;vec3 pc=min(col,vec3(1.))*1.;
-  for(int i=0;i<uN;i++){float sk=C[i].w;if(sk<.01)continue;vec2 k=p-C[i].xy;float d=length(k);
-    float R=(.050+.040*fract(float(i)*.618))*sk;float a2=smoothstep(px,-px,d-R);
-    float ri=smoothstep(R*.62,R,d);float up=max(dot(k/(d+1e-4),normalize(vec2(-.5,.8))),0.);
-    vec3 b=vec3(.010,.012,.03)+mix(vec3(.30,.70,.85),vec3(1.,.45,.3),.5+.5*k.x/R)*ri*(.12+.75*up*up)+vec3(1.)*smoothstep(R*.16,0.,length(k-vec2(-.38,.44)*R))*.5;
-    float sh=exp(-max(d-R,0.)*26.)*(1.-a2);pc*=1.-sh*.4;pc=mix(pc,b,a2);pa=mix(pa,1.,a2);}
   pc+=(h(gl_FragCoord.xy+fract(uT)*61.)-.5)*.028*pa;
   o=vec4(pc*1.,pa);o.rgb=min(o.rgb,vec3(pa));
 }`;
@@ -108,7 +104,7 @@ const isDark=()=>{const t=document.documentElement.dataset.theme;return t?t==='d
 const petal=(i,n)=>{const f=Math.sqrt((i+.6)/Math.max(n,6)),a=i*2.399963+.6,len=.30+.62*f;return{a,len,w:.13+.17*f,x:Math.cos(a)*len*.70,y:Math.sin(a)*len*.70}};
 function Bloom(cv){const G=program(cv,BLOOM_FS);let cells=[],inn=calm.matches?1:0,innV=0,p=0,hit=[0,0,0,0],m=[0,0],mt=[0,0],T=Math.random()*40+10;
  return{ok:!!G,cells:()=>cells,
-  set(st){const n=Math.min(st.length,40);if(cells.length!==n){const old=cells;cells=Array.from({length:n},(_,i)=>{return{...petal(i,n),l:old[i]?.l||0,lv:0,s:old[i]?.s||0,sv:0,tl:0,ts:0}})}st.slice(0,40).forEach((v,i)=>{cells[i].tl=v==='done'?1:v==='edited'?.36:0;cells[i].ts=v==='skipped'?1:0});if(calm.matches)cells.forEach(c=>{c.l=c.tl;c.s=c.ts})},
+  set(st){const n=Math.min(st.length,40);if(cells.length!==n){const old=cells;cells=Array.from({length:n},(_,i)=>{return{...petal(i,n),l:old[i]?.l||0,lv:0,s:old[i]?.s||0,sv:0,tl:0,ts:0}})}st.slice(0,40).forEach((v,i)=>{cells[i].tl=v==='done'?1:v==='edited'||v==='copied'?.36:0;cells[i].ts=v==='skipped'?1:0});if(calm.matches)cells.forEach(c=>{c.l=c.tl;c.s=c.ts})},
   hold(i,on){if(cells[i])cells[i].hold=on},
   hit(i,a=1){const c=cells[i];if(c&&!calm.matches)hit=[c.x,c.y,a,0]},
   look(x,y){mt=[x,y]},
@@ -118,5 +114,5 @@ function Bloom(cv){const G=program(cv,BLOOM_FS);let cells=[],inn=calm.matches?1:
    let on=0;cells.forEach(c=>{if(!calm.matches){[c.l,c.lv]=k(c.l,c.lv,c.hold?0:c.tl,70,9);[c.s,c.sv]=k(c.s,c.sv,c.hold?0:c.ts,120,13)}on+=Math.max(0,c.l)});
    const pt=cells.length?on/cells.length:0;p=calm.matches?pt:p+(pt-p)*Math.min(1,dt*4);hit[3]+=dt;hit[2]*=Math.exp(-dt*2.6);m=m.map((v,i)=>v+(mt[i]-v)*Math.min(1,dt*5));
    const{gl,u}=G;gl.uniform2f(u('uR'),cv.width,cv.height);gl.uniform1f(u('uT'),T);gl.uniform1f(u('uP'),p);gl.uniform1f(u('uIn'),inn);gl.uniform1f(u('uDark'),isDark()?1:0);gl.uniform4f(u('uH'),...hit);gl.uniform2f(u('uM'),...m);gl.uniform1i(u('uN'),cells.length);
-   if(cells.length){const a=new Float32Array(160),b=new Float32Array(160);cells.forEach((c,i)=>{const o=Math.max(0,Math.min(1.25,inn*1.35-i/cells.length*.35)),l=Math.max(0,c.l),s=Math.max(0,c.s);a.set([c.x,c.y,Math.min(1,l),s],i*4);b.set([c.a+(calm.matches?0:.05*Math.sin(T*.35+i*1.7))+(1-o)*.9,c.len*(.80+.20*l)*(1-.42*Math.min(1,s))*(calm.matches?1:1+.018*Math.sin(T*.6+i)),c.w*(.88+.16*l)*(1-.3*Math.min(1,s)),o],i*4)});gl.uniform4fv(u('C'),a);gl.uniform4fv(u('D'),b)}G.draw()}}}
+   if(cells.length){const a=new Float32Array(160),b=new Float32Array(160);cells.forEach((c,i)=>{const o=Math.max(0,Math.min(1.25,inn*1.35-i/cells.length*.35)),l=Math.max(0,c.l),s=Math.max(0,c.s);a.set([c.x,c.y,Math.min(1,l),s],i*4);b.set([c.a+(calm.matches?0:.05*Math.sin(T*.35+i*1.7))+(1-o)*.9,c.len*(.80+.20*l)*(1-.36*Math.min(1,s))*(calm.matches?1:1+.018*Math.sin(T*.6+i)),c.w*(.88+.16*l)*(1-.42*Math.min(1,s)),o],i*4)});gl.uniform4fv(u('C'),a);gl.uniform4fv(u('D'),b)}G.draw()}}}
 function Gel(cv){const G=program(cv,GEL_FS);let T=Math.random()*60,pulse=0,hot=0,th=0,sp=1;return{ok:!!G,pulse(){if(!calm.matches)pulse=.001},hot(v){th=v},frame(dt){if(!G)return;if(!calm.matches)T+=dt*sp;sp+=((pulse?5:1+th*1.2)-sp)*Math.min(1,dt*4);hot+=(th-hot)*Math.min(1,dt*8);if(pulse){pulse+=dt*1.5;if(pulse>1)pulse=0}const{gl,u}=G;gl.uniform2f(u('uR'),cv.width,cv.height);gl.uniform1f(u('uT'),T);gl.uniform1f(u('uDark'),isDark()?1:0);gl.uniform1f(u('uPulse'),pulse);gl.uniform1f(u('uHot'),hot);G.draw()}}}
