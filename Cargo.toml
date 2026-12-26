@@ -9,17 +9,17 @@ publish = false
 count = ["mote/count"]
 
 [dependencies]
-mote = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
-mote-pg = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3", features = ["listen"] }
-mote-auth = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3", features = ["tls", "server"] }
-mote-files = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
-mote-tls = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
+mote = { git = "https://github.com/olegpustovit/mote.git", rev = "fdded042bacfb62e6749b3ec00ade37986a63fa7" }
+mote-pg = { git = "https://github.com/olegpustovit/mote.git", rev = "fdded042bacfb62e6749b3ec00ade37986a63fa7", features = ["listen"] }
+mote-auth = { git = "https://github.com/olegpustovit/mote.git", rev = "fdded042bacfb62e6749b3ec00ade37986a63fa7", features = ["tls", "server"] }
+mote-files = { git = "https://github.com/olegpustovit/mote.git", rev = "fdded042bacfb62e6749b3ec00ade37986a63fa7" }
+mote-tls = { git = "https://github.com/olegpustovit/mote.git", rev = "fdded042bacfb62e6749b3ec00ade37986a63fa7" }
 
-mote-mcp = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3" }
+mote-mcp = { git = "https://github.com/olegpustovit/mote.git", rev = "fdded042bacfb62e6749b3ec00ade37986a63fa7" }
 
 [dev-dependencies]
 # `mote_pg::test` gives each test a schema of its own.
-mote-pg = { git = "https://github.com/olegpustovit/mote.git", rev = "b4045235d85305e5515e8e748fed87beb88d9ae3", features = ["test"] }
+mote-pg = { git = "https://github.com/olegpustovit/mote.git", rev = "fdded042bacfb62e6749b3ec00ade37986a63fa7", features = ["test"] }
 
 [workspace]
 
