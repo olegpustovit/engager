@@ -34,7 +34,9 @@ const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+Stri
 function day(s,o={}){if(!s)return'';const d=new Date(s+'T12:00'),n=Math.round((new Date(today()+'T12:00')-d)/864e5);if(n===0)return o.low?'today':'Today';if(n===1)return o.low?'yesterday':'Yesterday';const f={day:'numeric',month:o.short?'short':'long'};if(o.week)f.weekday='long';if(d.getFullYear()!==new Date().getFullYear())f.year='numeric';return d.toLocaleDateString('en-GB',f)}
 const all=()=>[...T.entries()].map(([id,t])=>({id,t})).sort((a,b)=>b.t.day.localeCompare(a.t.day)||(a.t.plat===b.t.plat?a.t.n-b.t.n:a.t.plat==='x'?-1:1));
 const st=t=>t.status||'todo',last=()=>all()[0]?.t.day,ofDay=d=>all().filter(x=>x.t.day===d),left=d=>ofDay(d).filter(x=>st(x.t)==='todo').length;
-const words=t=>t.reply??t.draft??'',edited=t=>t.reply!=null&&t.reply!==t.draft;
+/* Proofread's fixes belong to Proofread. A reply that differs from the draft only by them was not rewritten by anybody. */
+const unfix=(s,f)=>[...(f||[])].sort((a,b)=>b.at-a.at).reduce((s,x)=>s.startsWith(x.now,x.at)?s.slice(0,x.at)+x.was+s.slice(x.at+x.now.length):s,s);
+const words=t=>t.reply??t.draft??'',edited=t=>t.reply!=null&&t.reply!==t.draft&&unfix(t.reply,t.proof?.fixes)!==t.draft;
 const hasFb=t=>!!(t.fb&&((t.fb.post||[]).length||(t.fb.reply||[]).length||(t.fb.note||'').trim()));
 const unread=()=>all().filter(({t})=>!t.learned&&(hasFb(t)||edited(t)));
 function diff(a,b){const A=a.split(/(\s+)/),B=b.split(/(\s+)/),n=A.length,m=B.length,d=Array.from({length:n+1},()=>new Uint16Array(m+1));for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)d[i][j]=A[i]===B[j]?d[i+1][j+1]+1:Math.max(d[i+1][j],d[i][j+1]);let i=0,j=0,h='',del='',ins='';const out=()=>{if(del.trim())h+='<del>'+esc(ins?del.replace(/\s+$/,''):del.replace(/[ \t]+$/,''))+'</del>';if(ins)h+='<ins>'+esc(ins)+'</ins>';del=ins=''};while(i<n||j<m){if(i<n&&j<m&&A[i]===B[j]){if((del||ins)&&!A[i].trim()&&i+1<n&&j+1<m&&A[i+1]!==B[j+1]){del+=A[i];ins+=A[i]}else{out();h+=esc(A[i])}i++;j++}else if(i<n&&(j>=m||d[i+1][j]>=d[i][j+1]))del+=A[i++];else ins+=B[j++]}out();return h}
