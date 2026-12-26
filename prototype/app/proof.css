@@ -35,9 +35,12 @@
 .asking>:not(.ks){visibility:hidden}.asking{height:auto}
 @media(min-width:1180px){.talk .sheet.asking{min-height:0}.ks{bottom:auto;min-height:100%}}
 @media(max-width:1179px){.asking>:not(.ks){visibility:visible}.ks{position:fixed;inset:auto 0 0;z-index:30;max-width:560px;margin:0 auto;border-radius:28px 28px 0 0;padding:24px 20px calc(16px + env(safe-area-inset-bottom) + var(--kb,0px));box-shadow:0 0 0 200vmax rgba(5,5,12,.42);max-height:calc(var(--vh,100dvh) - 20px);overflow:auto}}
+@media(max-width:860px){.pf{margin-left:-9px}}
 @media(max-width:480px){.kp{flex-wrap:wrap}.kp .two{--p:10px}}
 /* Guide */
 .kg{display:grid;grid-template-columns:200px minmax(0,560px);gap:0 32px;margin-top:64px;padding-top:28px;border-top:1.5px solid var(--faint)}.kg .klead{margin:0 0 14px;font-size:17px}.kg #kin{background:var(--press)}.kg .kb{margin-top:6px}#ksaved{display:flex;flex-wrap:wrap;align-items:center;gap:0 20px;font-size:18px}#ksaved p{margin-right:auto}
 .kmodel{display:flex;align-items:center;gap:14px;margin-top:6px;color:var(--mut);font-size:15px}.kmodel select{height:44px;padding:0 14px;border-radius:14px;background:var(--press);color:var(--ink)}.kmodel option{color:#15133a;background:#fff}
 @media(max-width:860px){.kg{grid-template-columns:minmax(0,1fr);gap:12px}.paper .mir>div{padding:4px 20px 12px}}
 @media(prefers-reduced-motion:reduce){.proofing :is(.paper,.dpaper)::after{animation:none;transform:none;width:100%;opacity:.5}}
+/* clear room under the last line, so the caret never stands at the edge */
+@media(max-width:1179px){#reply,#chg,.paper .mir>div{padding:6px 28px 25px}}@media(max-width:860px){#reply,#chg,.paper .mir>div{padding:4px 20px 25px}}

@@ -34,7 +34,7 @@ const Proof=(()=>{
   if(news.length){off.delete(k);put(k,o,list,{at:new Date().toISOString()},map)}
   if(cur===src||news.length)seen.set(k,cur===src?o:'');if(cur===src&&!news.length&&!res.miss)clean.set(k,o);return news.length}
  const say=s=>{const e=$('#pfs');e.textContent='';setTimeout(()=>e.textContent=s,30)},many=n=>n+(n===1?' fix':' fixes');
- async function go(){const h=here();if(!h||!h.open||h.cmp&&!fixes(h.k).length&&!text(h.k).trim()||run?.k===h.k)return;const k=h.k,src=text(k);if(!src.trim())return;hide();if(h.cmp){R.view=null;paint()}
+ async function go(){const h=here();if(!h||!h.open||h.cmp&&!fixes(h.k).length&&!text(h.k).trim()||run?.k===h.k)return;const k=h.k,src=text(k);if(!src.trim())return;hide();if(k[0]==='t'&&!wide())tuck(false);if(h.cmp){R.view=null;paint()}
   if(!AI.on)return Key.open();stop();const c=new AbortController(),r=run={k,c};gel?.hot(1);draw();say('Proofreading');
   try{const res=cache.get(src)||await AI.proof(src,h.plat,c.signal);if(c.signal.aborted)return;cache.set(src,res);run=null;const n=land(k,src,res),near=here()?.k===k;if(near){draw(true);if(n)gel?.pulse();say(n?many(n)+' made':'Nothing to fix');if(res.miss)toast((n?'The rest was':'Your own words were')+' not checked. This preview only has answers for its sample texts.',false)}}
   catch(e){if(run===r)run=null;const x=e?.code;if(x==='cancelled'||c.signal.aborted)return;if(here()?.k!==k)return;draw();if(x==='key'||x==='credit'||x==='no_key')return Key.open(x);
@@ -54,7 +54,7 @@ const Proof=(()=>{
   h?.box.classList.toggle('proofing',!!busy);if(h?.k[0]==='t'){const c=$('#cmp');c.hidden=!mineNow().length||!!R.view&&R.view!=='cmp'||show}
   /* the marks */
   const g=ghost&&ghost.k===h?.k?ghost.f:null,z=show||g&&h.open?[...(show?l.map((f,i)=>({a:f.at,b:f.at+f.now.length,i,f})):[]),...(g?[{a:g.at,b:g.at+g.was.length,i:-1,f:g}]:[])].sort((a,b)=>a.a-b.a):[];let o='',p=0;
-  for(const q of z){o+=esc(s.slice(p,q.a))+'<span class="fx'+(q.i<0?' gone':'')+'" data-n="'+q.i+'"'+(q.i<0?'':' role="button" tabindex="'+(q.i===0?0:-1)+'" aria-label="'+esc(q.f.now+', was '+q.f.was+'. '+q.f.kind+'. '+(q.f.why?q.f.why+'. ':'')+'Press Enter to undo.')+'"')+'>'+esc(s.slice(q.a,q.b))+'</span>';p=q.b}
+  for(const q of z){o+=esc(s.slice(p,q.a))+'<span class="fx'+(q.i<0?' gone':'')+'" data-n="'+q.i+'"'+(q.i<0?'':' role="button" tabindex="-1" aria-label="'+esc(q.f.now+', was '+q.f.was+'. '+q.f.kind+'. '+(q.f.why?q.f.why+'. ':'')+'Press Enter to undo.')+'"')+'>'+esc(s.slice(q.a,q.b))+'</span>';p=q.b}
   const had=m.contains(document.activeElement)?document.activeElement.dataset.n:null;m.innerHTML=z.length?'<div dir="'+(h.k[0]==='t'?'auto':'auto')+'">'+o+esc(s.slice(p))+'\u200b</div>':'';if(z.length)place(h);if(had!=null&&z.length){const a=$$('.fx[tabindex]',m);if(a.length)focus(a[Math.min(Math.max(0,+had),a.length-1)])}
   if(fresh&&show&&!calm.matches)$$('.fx',m).forEach((q,i)=>q.animate([{backgroundSize:'0% 100%'},{backgroundSize:'100% 100%'}],{duration:340,delay:Math.min(i*55,600),easing:EASE.out,fill:'backwards'}))}
  function place(h=here()){const m=$('#mir');if(!m||!h)return;m.firstElementChild&&(m.firstElementChild.style.width=h.el.clientWidth+'px');if(m.scrollTop!==h.el.scrollTop)m.scrollTop=h.el.scrollTop}
@@ -72,17 +72,19 @@ const Proof=(()=>{
  let over=null;document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||e.buttons)return;const i=/^(reply|post)$/.test(e.target.id)?hit(e.clientX,e.clientY):null;if(i===over)return;over=i;clearTimeout(t1);if(i==null){if(card!=null&&!e.target.closest?.('#fix')&&!document.activeElement?.matches('.fx'))later();return}clearTimeout(t2);t1=setTimeout(()=>open(i),card==null?70:110)});
  document.addEventListener('pointerdown',e=>{finger=e.pointerType==='touch';if(!e.target.closest?.('#fix')&&!/^(reply|post)$/.test(e.target.id))hide()},true);
  /* a finger on a mark opens the card and not the keyboard */
- document.addEventListener('mousedown',e=>{if(!/^(reply|post)$/.test(e.target.id))return;const i=hit(e.clientX,e.clientY,finger?10:4);if(i==null)return hide();if(finger){e.preventDefault();if(e.target.id==='reply'&&!wide())tuck(false)}setTimeout(()=>open(i),finger?30:0)});
- const focus=m=>{$$('#mir .fx[tabindex]').forEach(x=>x.tabIndex=x===m?0:-1);m.focus({preventScroll:true})};
+ document.addEventListener('mousedown',e=>{if(!/^(reply|post)$/.test(e.target.id))return;const i=hit(e.clientX,e.clientY,finger?10:4);if(i==null)return hide();if(finger)e.preventDefault();setTimeout(()=>open(i),finger?30:0)});
+ const focus=m=>m.focus({preventScroll:true});
  document.addEventListener('focusin',e=>{if(!e.target.matches?.('.fx'))return;const h=here(),m=e.target,b=h.el;if(m.offsetTop<b.scrollTop+20||m.offsetTop+m.offsetHeight>b.scrollTop+b.clientHeight-30)b.scrollTop=m.offsetTop-b.clientHeight/2;place(h);card=null;open(+m.dataset.n,true)});
  document.addEventListener('focusout',e=>{if(e.target.matches?.('.fx'))setTimeout(()=>{if(!document.activeElement?.matches('.fx')&&card!=null&&!$('#fix').matches(':hover'))hide()},0)});
  document.addEventListener('keydown',e=>{const h=here(),k=e.key;if(!h)return;const m=e.target;
   if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyP'&&(m===h.el||m===document.body)){e.preventDefault();e.stopPropagation();return e.repeat?0:go()}
+  /* the count leads to its words with Tab, and they lead on to what stands after the count */
+  if(k==='Tab'&&!e.altKey&&!e.ctrlKey){const f=$('#mir .fx[tabindex]');if(m.id==='pfn'&&!e.shiftKey&&f){e.preventDefault();return focus(f)}if(m.matches?.('.fx')){e.preventDefault();const n=$('#pfn');return(e.shiftKey?n:n?.nextElementSibling||$('#ask:not([hidden]),#tools button')||$('.sheet .gel a')||n)?.focus()}}
   if(m.matches?.('.fx')){const a=$$('#mir .fx[tabindex]'),i=a.indexOf(m),d={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[k];if(d){e.preventDefault();e.stopPropagation();return a[i+d]&&focus(a[i+d])}if(k==='Enter'||k===' '||k==='Backspace'||k==='Delete'){e.preventDefault();e.stopPropagation();if(e.repeat)return;back(+m.dataset.n);hide();if(!$('#mir .fx[tabindex]'))($('#pf button')||h.el).focus({preventScroll:true});return}if(k==='Escape'){e.preventDefault();e.stopPropagation();hide();return $('#pfn')?.focus()}if(k.length===1&&!e.ctrlKey&&!e.metaKey){e.preventDefault();e.stopPropagation()}return}
   if(k==='Escape'&&card!=null){e.stopPropagation();e.preventDefault();return hide()}
   if(k==='Escape'&&run?.k===h.k){e.stopPropagation();e.preventDefault();stop();return draw()}
   /* right after Proofread, the browser's Undo has nothing to take back: it takes back the fixes */
-  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&k.toLowerCase()==='z'&&m===h.el&&fixes(h.k).length&&seen.get(h.k)===m.value){e.preventDefault();e.stopPropagation();return all()}},true);
+  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&k.toLowerCase()==='z'&&(m===h.el||!undo&&!/^(TEXTAREA|INPUT)$/.test(m.tagName))&&fixes(h.k).length&&seen.get(h.k)===h.el.value){e.preventDefault();e.stopPropagation();return all()}},true);
  document.addEventListener('scroll',e=>{if(/^(reply|post)$/.test(e.target.id)){place();if(card!=null&&!document.activeElement?.matches('.fx'))hide()}},true);addEventListener('resize',()=>{hide();place()});
  Object.assign(act,{pfrun:go,pfstop(){stop();draw();here()?.el&&$('#pf button')?.focus({preventScroll:true})},pfall:all,pfback:()=>{const n=card;back(n);card=null;open(-1)},pfagain:again,pfmarks(){const h=here();if(!h)return;hide();if(h.cmp){R.view=null;off.delete(h.k);return paint()}off.has(h.k)?off.delete(h.k):off.add(h.k);draw(!off.has(h.k))}});
  /* copying the text accepts the fixes: the marks rest, and the count brings them back */
