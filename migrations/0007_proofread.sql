@@ -22,11 +22,12 @@ BEGIN
     FOR f IN SELECT value FROM jsonb_array_elements(p->'fixes') LOOP
         IF jsonb_typeof(f) <> 'object' OR NOT (f ?& ARRAY['at', 'was', 'now', 'kind', 'why'])
             OR f - ARRAY['at', 'was', 'now', 'kind', 'why'] <> '{}'::jsonb
-            OR jsonb_typeof(f->'at') <> 'number' OR f->>'at' !~ '^[0-9]{1,6}$' OR (f->>'at')::int > 262144
+            OR jsonb_typeof(f->'at') <> 'number' OR f->>'at' !~ '^[0-9]{1,6}$'
             OR jsonb_typeof(f->'was') <> 'string' OR length(f->>'was') > 2000
             OR jsonb_typeof(f->'now') <> 'string' OR length(f->>'now') > 2000
             OR jsonb_typeof(f->'why') <> 'string' OR length(f->>'why') > 2000
             OR jsonb_typeof(f->'kind') <> 'string' OR f->>'kind' NOT IN ('spelling', 'grammar', 'punctuation', 'word_choice') THEN RETURN false; END IF;
+        IF (f->>'at')::int > 262144 THEN RETURN false; END IF;
     END LOOP;
     FOR f IN SELECT value FROM jsonb_array_elements(p->'kept') LOOP
         IF jsonb_typeof(f) <> 'array' THEN RETURN false; END IF;
@@ -39,38 +40,6 @@ $$;
 
 CREATE FUNCTION engager_wording(k text, b jsonb) RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
     SELECT CASE k WHEN 'targets' THEN coalesce(b->>'reply', b->>'draft', '') ELSE coalesce(b->>'text', '') END
-$$;
-
--- A normal save may keep the timestamp and update the surviving fixes. Proofread and undo
--- require the exact wording they were computed against, including when another writer changed it.
-CREATE FUNCTION engager_proof_patch(k text, old jsonb, patch jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE p jsonb := patch->'proof';
-DECLARE proposed jsonb;
-DECLARE last_at text := old#>>'{proof,at}';
-DECLARE next_at text := p->>'at';
-BEGIN
-    IF k NOT IN ('targets', 'drafts') OR NOT (patch ? 'proof') OR NOT engager_valid_proof(p) THEN
-        RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'invalid proof';
-    END IF;
-    proposed := engager_merge(old, patch - ARRAY['proof', 'proof_base']) || jsonb_build_object('proof', p);
-    IF patch ? 'proof_base' THEN
-        IF jsonb_typeof(patch->'proof_base') <> 'string' OR octet_length(patch->>'proof_base') > 262144
-            OR jsonb_typeof(p) <> 'object'
-            OR NOT (patch ? CASE k WHEN 'targets' THEN 'reply' ELSE 'text' END) THEN
-            RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'invalid proof precondition';
-        END IF;
-        IF p = old->'proof' AND engager_wording(k, proposed) = engager_wording(k, old) THEN RETURN NULL; END IF;
-        IF patch->>'proof_base' IS DISTINCT FROM engager_wording(k, old) OR old->>'status' IN ('done', 'posted', 'skipped') THEN
-            RAISE SQLSTATE 'P0701' USING MESSAGE = 'proof wording changed';
-        END IF;
-        IF engager_proof_time(last_at) AND next_at::timestamptz <= last_at::timestamptz THEN
-            RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'proof timestamp did not advance';
-        END IF;
-    ELSIF next_at IS NOT NULL AND next_at IS DISTINCT FROM last_at THEN
-        RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'proof precondition required';
-    END IF;
-    RETURN proposed;
-END
 $$;
 
 CREATE FUNCTION engager_utf16(s text) RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $$
@@ -99,13 +68,13 @@ BEGIN
         at := (f->>'at')::int;
         gap := at - prev;
         IF gap < 0 OR f->>'was' IS NULL OR f->>'now' IS NULL THEN
-            IF check_offsets THEN RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'overlapping proof fixes'; END IF;
+            IF check_offsets THEN RETURN NULL; END IF;
             CONTINUE;
         END IF;
         prefix := left(s, gap);
         units := engager_utf16(prefix);
         IF units < gap THEN
-            IF check_offsets THEN RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'proof fix is outside the wording'; END IF;
+            IF check_offsets THEN RETURN NULL; END IF;
             EXIT;
         END IF;
         n := length(prefix);
@@ -121,13 +90,13 @@ BEGIN
                 ELSE lo := n + 1; END IF;
             END LOOP;
             IF units <> gap THEN
-                IF check_offsets THEN RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'invalid UTF-16 proof offset'; END IF;
+                IF check_offsets THEN RETURN NULL; END IF;
                 CONTINUE;
             END IF;
         END IF;
         corrected := f->>'now';
         IF substr(s, n + 1, length(corrected)) <> corrected THEN
-            IF check_offsets THEN RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'proof fix does not match the wording'; END IF;
+            IF check_offsets THEN RETURN NULL; END IF;
             CONTINUE;
         END IF;
         pieces := pieces || ARRAY[prefix, f->>'was'];
@@ -135,6 +104,42 @@ BEGIN
         prev := at + engager_utf16(corrected);
     END LOOP;
     RETURN array_to_string(pieces, '') || s;
+END
+$$;
+
+-- Typing keeps marks only while they are current and still describe the saved wording.
+CREATE FUNCTION engager_proof_patch(k text, old jsonb, patch jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE p jsonb := patch->'proof';
+DECLARE proposed jsonb := engager_merge(old, patch - ARRAY['proof', 'proof_base']);
+DECLARE last_at text := old#>>'{proof,at}';
+DECLARE strict_save boolean := patch ? 'proof_base';
+BEGIN
+    IF strict_save THEN
+        IF k NOT IN ('targets', 'drafts') OR jsonb_typeof(p) IS DISTINCT FROM 'object' OR NOT engager_valid_proof(p)
+            OR jsonb_typeof(patch->'proof_base') <> 'string' OR octet_length(patch->>'proof_base') > 262144
+            OR NOT (patch ? CASE k WHEN 'targets' THEN 'reply' ELSE 'text' END) THEN
+            RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'invalid proof precondition';
+        END IF;
+        IF p = old->'proof' AND engager_wording(k, proposed) = engager_wording(k, old) THEN RETURN NULL; END IF;
+        IF patch->>'proof_base' IS DISTINCT FROM engager_wording(k, old) OR old->>'status' IN ('done', 'posted', 'skipped') THEN
+            RAISE SQLSTATE 'P0701' USING MESSAGE = 'proof wording changed';
+        END IF;
+        IF engager_proof_time(last_at) AND (p->>'at')::timestamptz <= last_at::timestamptz THEN
+            RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'proof timestamp did not advance';
+        END IF;
+        IF engager_unproof(engager_wording(k, proposed), p, true) IS NULL THEN
+            RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'proof fixes do not match the wording';
+        END IF;
+    ELSIF k NOT IN ('targets', 'drafts') OR p->>'at' IS DISTINCT FROM last_at OR NOT engager_valid_proof(p) THEN
+        p := 'null'::jsonb;
+    ELSIF jsonb_typeof(p) = 'object' AND engager_unproof(engager_wording(k, proposed), p, true) IS NULL THEN
+        p := 'null'::jsonb;
+    END IF;
+    proposed := proposed || jsonb_build_object('proof', p);
+    IF NOT strict_save AND jsonb_typeof(p) = 'object' AND octet_length(proposed::text) > 262144 THEN
+        proposed := proposed || '{"proof":null}'::jsonb;
+    END IF;
+    RETURN proposed;
 END
 $$;
 
@@ -167,11 +172,10 @@ BEGIN
         END IF;
     END IF;
     p := NEW.body->'proof';
-    IF p IS DISTINCT FROM OLD.body->'proof' THEN
-        IF NOT engager_valid_proof(p) THEN
-            RAISE check_violation USING CONSTRAINT = 'docs_proof', MESSAGE = 'invalid proof';
-        END IF;
-        IF jsonb_typeof(p) = 'object' THEN PERFORM engager_unproof(engager_wording(NEW.kind, NEW.body), p, true); END IF;
+    IF p IS DISTINCT FROM OLD.body->'proof' AND (NOT engager_valid_proof(p) OR
+        (jsonb_typeof(p) = 'object' AND engager_unproof(engager_wording(NEW.kind, NEW.body), p, true) IS NULL)) THEN
+        p := 'null'::jsonb;
+        NEW.body := NEW.body || '{"proof":null}'::jsonb;
     END IF;
     IF NEW.kind = 'targets' AND (jsonb_typeof(p) = 'object' OR OLD.proof_edits IS NOT NULL)
         AND (TG_OP = 'INSERT' OR OLD.proof_edits IS NULL OR OLD.body->'proof' IS DISTINCT FROM p

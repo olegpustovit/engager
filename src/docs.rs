@@ -55,18 +55,42 @@ pub fn failed(c: &mut Ctx, e: pg::Error) -> Reply {
     }
 }
 
+// A valid JSON value can still be unrepresentable in jsonb, e.g. a string with an escaped NUL.
+// Only retry a typing save on those input errors, so the common path borrows the original body.
+fn without_proof(body: &str) -> String {
+    let mut out = vec![b'{'];
+    j::object(body.as_bytes(), |key, value| {
+        if out.len() > 1 {
+            out.push(b',');
+        }
+        j::str(&mut out, key.as_bytes());
+        out.push(b':');
+        match (key, value) {
+            ("proof", _) | (_, Val::Null) => out.extend_from_slice(b"null"),
+            (_, Val::Str(value)) => j::str(&mut out, value.as_bytes()),
+            (_, Val::Raw(value) | Val::Num(value)) => out.extend_from_slice(value.as_bytes()),
+            (_, Val::Bool(value)) => out.extend_from_slice(if value { b"true" } else { b"false" }),
+        }
+        true
+    });
+    out.push(b'}');
+    String::from_utf8(out).expect("JSON writer emits UTF-8")
+}
+
 pub async fn write(owner: i64, document: &str, r: &Req<'_>, c: &mut Ctx) -> Reply {
     let Some((kind, id)) = path(document) else { return web::not_found(c) };
     let mut proof_save = false;
+    let mut proof = false;
     let body = match r.method {
         "DELETE" if kind == "guide" => return web::error(c, 409, "guide", "The guide cannot be deleted."),
         "DELETE" => "",
         "PATCH" => {
             let valid = j::object(r.body, |key, _| {
                 proof_save |= key == "proof_base";
+                proof |= key == "proof";
                 true
             });
-            if r.body.len() > if proof_save { PROOF_PATCH_BYTES } else { DOCUMENT_BYTES } {
+            if r.body.len() > if proof_save || proof { PROOF_PATCH_BYTES } else { DOCUMENT_BYTES } {
                 return web::error(c, 413, "too_large", "A document can be at most 256 KB.");
             }
             let Some(body) = valid.and_then(|()| std::str::from_utf8(r.body).ok()) else {
@@ -85,12 +109,19 @@ pub async fn write(owner: i64, document: &str, r: &Req<'_>, c: &mut Ctx) -> Repl
         }
         _ => return web::error(c, 405, "method", "Use PUT, PATCH or DELETE on a document."),
     };
-    let saved = async {
+    async fn save(
+        owner: i64,
+        kind: &str,
+        id: &str,
+        method: &str,
+        body: &str,
+        proof_save: bool,
+    ) -> Result<Option<i64>, pg::Error> {
         let mut db = pg::get().await?;
         let mut tx = db.transaction().await?;
         let rev = bump(&mut tx, owner).await?;
         let mut written = None;
-        let result = match r.method {
+        let result = match method {
             "PUT" => sql::put(&mut tx, owner, kind, id, body, rev).await.map(|()| Some(rev)),
             "PATCH" if proof_save => {
                 sql::proofread_patch(&mut tx, owner, kind, id, body, rev, |row| written = Some(row.rev))
@@ -106,7 +137,19 @@ pub async fn write(owner: i64, document: &str, r: &Req<'_>, c: &mut Ctx) -> Repl
         }
         result
     }
-    .await;
+    let mut retry: Option<String> = None;
+    let saved = loop {
+        let saved = save(owner, kind, id, r.method, retry.as_deref().unwrap_or(body), proof_save).await;
+        if proof
+            && !proof_save
+            && retry.is_none()
+            && matches!(&saved, Err(e) if matches!(e.sqlstate(), Some("22P05" | "22003")))
+        {
+            retry = Some(without_proof(body));
+        } else {
+            break saved;
+        }
+    };
     match saved {
         Ok(Some(rev)) => {
             c.out.extend_from_slice(b"{\"rev\":");

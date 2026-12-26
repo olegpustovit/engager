@@ -1377,7 +1377,6 @@ fn serial_proofread_conflicts_replays_and_excludes_ai_corrections_from_feedback(
     );
     assert_eq!(number(&app.sync(&alice, 0).body, "rev"), before);
     app.doc("PATCH", path, &bob, &patch(fresh, polished, 1)).ok(404);
-    app.doc("PATCH", path, &alice, &format!(r#"{{"reply":{},"proof":{}}}"#, quoted(polished), proof(1))).ok(400);
     assert_eq!(
         tab.doc("PATCH", path, &alice, &patch("🌿 I realy like this. ", polished, 1)).ok(409).body,
         r#"{"error":"proof_conflict"}"#
@@ -1456,6 +1455,7 @@ fn serial_proofread_replaces_metadata_validates_limits_and_clears_on_agent_chang
     let path = format!("drafts/{id}");
     let correction = r#"{"text":"I really write here.","updated":"2026-12-26T00:00:00.001Z","proof_base":"I realy write here.","proof":{"fixes":[{"at":2,"was":"realy","now":"really","kind":"spelling","why":"Missing letter"}],"kept":[["word","change"]],"at":"2026-12-26T00:00:00.001Z"}}"#;
     app.doc("PATCH", &path, &alice, correction).ok(200);
+    let fix = r#"{"at":2,"was":"realy","now":"really","kind":"spelling","why":""}"#;
     for invalid in [
         r#"{"proof":{"fixes":[]}}"#.to_owned(),
         r#"{"proof":{"fixes":[],"kept":[],"at":"invented"}}"#.to_owned(),
@@ -1464,8 +1464,12 @@ fn serial_proofread_replaces_metadata_validates_limits_and_clears_on_agent_chang
         format!(r#"{{"proof":{{"fixes":[],"kept":[[{},"word"]],"at":"2026-12-26T00:00:00.001Z"}}}}"#, quoted(&"a".repeat(2001))),
         format!(r#"{{"proof":{{"fixes":[],"kept":[{}],"at":"2026-12-26T00:00:00.001Z"}}}}"#, vec![r#"["a","b"]"#; 201].join(",")),
         format!(r#"{{"proof":{{"fixes":[{}],"kept":[],"at":"2026-12-26T00:00:00.001Z"}}}}"#, vec![r#"{"at":2,"was":"a","now":"b","kind":"grammar","why":""}"#; 201].join(",")),
+        format!(r#"{{"proof":{{"fixes":[{fix},{fix}],"kept":[],"at":"2026-12-26T00:00:00.002Z"}}}}"#),
+        format!(r#"{{"proof":{{"fixes":[{fix}],"kept":[],"at":"2026-12-26T00:00:00.002Z"}}}}"#).replace(r#""at":2"#, r#""at":90"#),
     ] {
-        app.doc("PATCH", &path, &alice, &invalid).ok(400);
+        let strict = format!(r#"{{"proof_base":"I really write here.","text":"I really write here.",{}"#, &invalid[1..])
+            .replace(".001Z", ".002Z");
+        app.doc("PATCH", &path, &alice, &strict).ok(400);
     }
     let undo = r#"{"text":"I realy write here.","updated":"2026-12-26T00:00:00.002Z","proof_base":"I really write here.","proof":{"fixes":[],"kept":[["realy","really"]],"at":"2026-12-26T00:00:00.002Z"}}"#;
     app.doc("PATCH", &path, &alice, undo).ok(200);
@@ -1489,6 +1493,118 @@ fn serial_proofread_replaces_metadata_validates_limits_and_clears_on_agent_chang
     let rows = objects(tool_data(&hist), "versions");
     assert_eq!(rows.iter().map(|r| string(r, "who")).collect::<Vec<_>>(), ["ai", "proofread", "proofread"]);
     assert_eq!(string(rows[1], "before_proof"), "I realy write here.");
+}
+
+#[test]
+fn serial_proofread_typing_keeps_words_when_marks_are_invalid() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let tab = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let path = "targets/stale";
+    app.doc(
+        "PUT",
+        path,
+        &alice,
+        r#"{"plat":"x","day":"2026-03-16","status":"todo","by":"Scout","draft":"🌿I realy agree."}"#,
+    )
+    .ok(200);
+    let fix = r#"{"at":4,"was":"realy","now":"really","kind":"spelling","why":""}"#;
+    let proof = |fixes: &str, at: u8| format!(r#"{{"fixes":[{fixes}],"kept":[],"at":"2026-03-16T00:00:00.{at:03}Z"}}"#);
+    let chosen = "🌿I really agree.";
+    let type_and_check = |proof: &str, case: &str| {
+        let typed = if case == "shifted" { format!("Well, {chosen}") } else { format!("{chosen} My {case}.") };
+        let patch = format!(r#"{{"reply":{},"note":{},"proof":{proof}}}"#, quoted(&typed), quoted(case));
+        let saved = app.doc("PATCH", path, &alice, &patch).ok(200);
+        let sync = tab.sync(&alice, number(&saved.body, "rev") - 1);
+        let doc = synced_target(&sync, "stale");
+        assert_eq!(string(doc, "reply"), typed, "{case}");
+        assert_eq!(string(doc, "note"), case);
+        assert!(matches!(field(doc, "proof"), Val::Null), "{case}");
+        let history = app.call(&token, "list_edits", r#"{"kind":"reply","id":"stale"}"#).ok(200);
+        let latest = objects(tool_data(&history), "versions")[0];
+        assert_eq!(string(latest, "who"), "me", "{case}");
+        assert_eq!(string(latest, "text"), typed, "{case}");
+        typed
+    };
+    let first = format!(r#"{{"reply":{},"proof":{},"proof_base":"🌿I realy agree."}}"#, quoted(chosen), proof(fix, 0));
+    app.doc("PATCH", path, &alice, &first).ok(200);
+    let mut base = chosen.to_owned();
+    for (i, (marks, case)) in [
+        (fix.to_owned(), "old tab"),
+        (fix.to_owned(), "shifted"),
+        (fix.replace(r#""at":4"#, r#""at":90"#), "outside"),
+        (fix.replace(r#""at":4"#, r#""at":1"#), "surrogate"),
+        (fix.replace(r#""now":"really""#, r#""now":"wrong""#), "mismatch"),
+        (format!("{fix},{fix}"), "overlap"),
+        (vec![fix; 201].join(","), "too many"),
+        (fix.replace(r#""at":4"#, r#""at":9000000000000000"#), "huge offset"),
+        (String::new(), "malformed"),
+        (String::new(), "overlong"),
+        (String::new(), "unrepresentable"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = i as u8 + 1;
+        let more = r#"{"at":16,"was":".","now":"!","kind":"punctuation","why":""}"#;
+        let (fixed_words, marks_b) =
+            if case == "old tab" { ("🌿I really agree!", format!("{fix},{more}")) } else { (chosen, fix.to_owned()) };
+        let correction = format!(
+            r#"{{"reply":{},"proof":{},"proof_base":{}}}"#,
+            quoted(fixed_words),
+            proof(&marks_b, at),
+            quoted(&base)
+        );
+        tab.doc("PATCH", path, &alice, &correction).ok(200);
+        let sent = match case {
+            "old tab" => proof(&marks, 0),
+            "malformed" => "[false]".to_owned(),
+            "unrepresentable" => proof(&fix.replace(r#""why":"""#, r#""why":"\u0000""#), at),
+            "overlong" => proof(&fix.replace(r#""why":"""#, &format!(r#""why":{}"#, quoted(&"a".repeat(270_000)))), at),
+            _ => proof(&marks, at),
+        };
+        base = type_and_check(&sent, case);
+    }
+}
+
+#[test]
+fn serial_proofread_import_and_agent_writes_keep_wording_with_old_marks() {
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let alice = db.account(1);
+    let (_, token, _) = connect_agent(&app, &alice, "Scout");
+    let fix = r#"{"fixes":[{"at":2,"was":"realy","now":"really","kind":"spelling","why":""}],"kept":[],"at":"2026-03-16T00:00:00.001Z"}"#;
+    let import = format!(
+        r#"{{"docs":[
+        {{"path":"targets/bad-mark","body":{{"plat":"x","day":"2026-03-16","status":"todo","draft":"I disagree.","reply":"I wrote this.","proof":{fix}}}}},
+        {{"path":"targets/bad-shape","body":{{"plat":"x","day":"2026-03-16","status":"todo","draft":"I disagree.","reply":"I rewrote this.","proof":{{"at":42}}}}}},
+        {{"path":"targets/old-page","body":{{"plat":"x","day":"2026-03-16","status":"todo","draft":"I realy agree."}}}}
+    ]}}"#
+    );
+    assert_eq!(number(&app.send("POST", "/api/import", &alice, &import).ok(200).body, "added"), 3);
+    let sync = app.sync(&alice, 0);
+    for (id, reply) in [("bad-mark", "I wrote this."), ("bad-shape", "I rewrote this.")] {
+        let doc = synced_target(&sync, id);
+        assert!(matches!(field(doc, "proof"), Val::Null));
+        assert_eq!(string(doc, "reply"), reply);
+        let history = app.call(&token, "list_edits", &format!(r#"{{"kind":"reply","id":"{id}"}}"#)).ok(200);
+        let latest = objects(tool_data(&history), "versions")[0];
+        assert_eq!(string(latest, "who"), "me");
+        assert_eq!(string(latest, "text"), reply);
+    }
+    let path = "targets/old-page";
+    let proof = format!(r#"{{"reply":"I really agree.","proof_base":"I realy agree.","proof":{fix}}}"#);
+    app.doc("PATCH", path, &alice, &proof).ok(200);
+    // The rollback page can keep old marks when it saves words without a proof field.
+    app.doc("PATCH", path, &alice, r#"{"reply":"I changed my mind."}"#).ok(200);
+    let changed = app.call(&token, "update_target", r#"{"id":"old-page","text":"The complete source."}"#).ok(200);
+    assert_eq!(string(tool_data(&changed), "updated"), "old-page");
+    let sync = app.sync(&alice, 0);
+    let doc = synced_target(&sync, "old-page");
+    assert_eq!(string(doc, "text"), "The complete source.");
+    assert_eq!(string(doc, "reply"), "I changed my mind.");
 }
 
 #[test]
