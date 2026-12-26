@@ -69,8 +69,8 @@ pub static TOOLS: [Tool; 19] = [
     Tool {
         name: "add_media",
         title: "",
-        description: "Add pictures, videos or PDFs to an existing draft. Provide local file names, byte sizes and a distinct id for each file. Run the returned curl commands to attach the files or send small pictures inline as base64.",
-        input: r#"{"type":"object","properties":{"draft":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"id":{"type":"string","maxLength":128},"name":{"type":"string","maxLength":1024},"mimeType":{"type":"string","maxLength":120},"size":{"type":"integer","minimum":1,"maximum":1073741824},"data":{"type":"string","maxLength":1398104}},"required":["id","name","size"],"additionalProperties":false}}},"required":["draft","files"],"additionalProperties":false}"#,
+        description: "Add pictures, videos or PDFs to an existing draft. Provide local file paths, byte sizes and a distinct id for each file. Run the returned curl commands to attach the files or send small pictures inline as base64.",
+        input: r#"{"type":"object","properties":{"draft":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"id":{"type":"string","maxLength":128},"name":{"type":"string","description":"Absolute or relative local file path with an extension. The command uses it as given. Engager saves only the filename.","maxLength":1024},"mimeType":{"type":"string","maxLength":120},"size":{"type":"integer","minimum":1,"maximum":1073741824},"data":{"type":"string","maxLength":1398104}},"required":["id","name","size"],"additionalProperties":false}}},"required":["draft","files"],"additionalProperties":false}"#,
         output: None,
         hints: WRITE,
         streams: false,

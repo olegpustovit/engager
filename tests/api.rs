@@ -1984,3 +1984,65 @@ fn serial_media_checks_the_prefix_and_rechecks_closed_drafts() {
     assert!(closed.body.contains("no longer open"));
     assert_eq!(std::fs::read_dir(db.data.join("uploads")).unwrap().count(), 0);
 }
+
+#[test]
+fn serial_media_command_stops_immediately_on_a_permanent_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let db = Scratch::new();
+    let app = App::start(&db);
+    let owner = db.account(1);
+    let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
+    let base = format!("http://127.0.0.1:{}", app.port);
+    let cwd = db.data.canonicalize().unwrap();
+    let bin = cwd.join("command-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let curl = bin.join("curl");
+    std::fs::write(
+        &curl,
+        r#"#!/bin/sh
+method=HEAD
+for arg in "$@"; do [ "$arg" != PATCH ] || method=PATCH; done
+status=$("$MEDIA_TEST_CURL" "$@")
+result=$?
+# Keep a count of the requests without logging signed URLs.
+printf '%s %s\n' "$method" "$status" >> results
+if [ "$method" = PATCH ] && [ "$status" = 204 ] && [ -n "$MEDIA_TEST_DELETE" ]; then
+  "$MEDIA_TEST_CURL" -fsS -X DELETE -H "$MEDIA_TEST_COOKIE" "$MEDIA_TEST_DELETE" >/dev/null || exit 1
+fi
+printf '%s' "$status"
+exit "$result"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let actual_curl = std::env::split_paths(&path).map(|p| p.join("curl")).find(|p| p.is_file()).unwrap();
+    let name = cwd.join("clip with spaces.mp4");
+    let size = (32 << 20) + 32;
+    let url = format!("{base}/api/docs/drafts/clip");
+    for (head, delete, expected_requests, message) in [
+        ("wrong-format", "", "HEAD 200\nPATCH 415\n", "The file contents do not match its type."),
+        ("0000ftypisom", url.as_str(), "HEAD 200\nPATCH 204\nPATCH 409\n", "That draft was deleted."),
+    ] {
+        app.doc("PUT", "drafts/clip", &owner, r#"{"plat":"x","status":"draft","text":"A test clip"}"#).ok(200);
+        let mut file = std::fs::File::create(&name).unwrap();
+        file.write_all(head.as_bytes()).unwrap();
+        file.set_len(size as u64).unwrap();
+        drop(file);
+        std::fs::write(cwd.join("results"), "").unwrap();
+        let (_, command) = media_link(&app, &token, "clip", name.to_str().unwrap(), size);
+        let run = Command::new("sh")
+            .args(["-c", &command.replace(PUBLIC, &base)])
+            .current_dir(&cwd)
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("MEDIA_TEST_CURL", &actual_curl)
+            .env("MEDIA_TEST_DELETE", delete)
+            .env("MEDIA_TEST_COOKIE", owner.trim())
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(1), "{:?}", run);
+        assert!(String::from_utf8_lossy(&run.stderr).contains(message), "{:?}", run);
+        assert_eq!(std::fs::read_to_string(cwd.join("results")).unwrap(), expected_requests);
+    }
+}

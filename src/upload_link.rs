@@ -183,26 +183,72 @@ impl Link {
 
 fn command(name: &str, url: &str, size: i64) -> String {
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let header = "Tus-Resumable: 1.0.0";
     let mut script = format!("(set -eu\nf={} u={} size={size}\n", quote(name), quote(url));
     script.push_str(&format!(r#"[ "$(wc -c < "$f" | tr -d '[:space:]')" = "$size" ] || {{ echo 'File size changed. Call add_media again.' >&2; exit 1; }}
-tmp=$(mktemp "${{TMPDIR:-/tmp}}/engager-upload.XXXXXXXX")
-trap 'rm -f "$tmp"' 0
+tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/engager-upload.XXXXXXXX")
+trap 'rm -f "$tmp/part" "$tmp/body" "$tmp/headers"; rmdir "$tmp"' 0
 trap 'exit 1' 1 2 15
-tries=0
-while [ "$tries" -lt 4 ]; do
-  o=$(curl -fsSI -H '{header}' "$u" | tr -d '\r' | awk 'tolower($1)=="upload-offset:" {{print $2}}')
-  case "$o" in ''|*[!0-9]*) tries=$((tries+1)); sleep 1; continue;; esac
-  [ "$o" -lt "$size" ] || {{ [ "$o" = "$size" ] && echo 'Upload complete.'; exit "$((o != size))"; }}
+request_upload() {{
+  : > "$tmp/body"
+  : > "$tmp/headers"
+  if status=$(curl -sS --connect-timeout 10 -H 'Tus-Resumable: 1.0.0' \
+      -o "$tmp/body" -D "$tmp/headers" -w '%{{http_code}}' "$@" "$u"); then return; else result=$?; fi
+  case "$status" in [345][0-9][0-9]) return 0;; esac
+  case "$result" in
+    5|6|7|16|18|28|35|52|55|56|92|95|96|97) status=000;;
+    *) exit 1;;
+  esac
+}}
+refuse_upload() {{
+  message=$(sed -n 's/^.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*$/\1/p' "$tmp/body")
+  if [ -z "$message" ]; then
+    message=$(tr -d '\r' < "$tmp/headers" | awk 'tolower($1)=="upload-message:" {{sub(/^[^:]*:[ \t]*/,""); print}}')
+  fi
+  printf '%s\n' "${{message:-Upload refused (HTTP $status).}}" >&2
+  exit 1
+}}
+paused_upload() {{ echo 'Upload paused. Run this command again to resume.' >&2; exit 1; }}
+retry_upload() {{
+  case "$status" in
+    000|408|423|429|5[0-9][0-9]) ;;
+    409) grep -Eq '"error"[[:space:]]*:[[:space:]]*"upload_offset"' "$tmp/body" || refuse_upload;;
+    *) refuse_upload;;
+  esac
+  now=$(date +%s)
+  if [ "$deadline" -eq 0 ]; then deadline=$((now+120)); delay=1; fi
+  remaining=$((deadline-now))
+  [ "$remaining" -gt 0 ] || paused_upload
+  if [ "$delay" -gt "$remaining" ]; then sleep "$remaining"; else sleep "$delay"; fi
+  case "$delay" in 8) delay=15;; 15|30) delay=30;; *) delay=$((delay*2));; esac
+  resume=1
+}}
+read_upload_offset() {{
+  o=$(tr -d '\r' < "$tmp/headers" | awk 'tolower($1)=="upload-offset:" {{print $2}}')
+  case "$o" in ''|*[!0-9]*|0[0-9]*) echo 'Invalid upload offset.' >&2; exit 1;; esac
+  [ "$o" -le "$size" ] || {{ echo 'Invalid upload offset.' >&2; exit 1; }}
+  if [ "$o" -gt "$best" ]; then best=$o; deadline=0; fi
+}}
+o=0 best=0 deadline=0 resume=1
+while [ "$o" -lt "$size" ]; do
+  [ "$deadline" -eq 0 ] || [ "$(date +%s)" -lt "$deadline" ] || paused_upload
+  if [ "$resume" -eq 1 ]; then
+    request_upload --head
+    if [ "$status" != 200 ]; then retry_upload; continue; fi
+    read_upload_offset
+    resume=0
+    [ "$o" -lt "$size" ] || break
+  fi
   n=$((size-o)); [ "$n" -le {part} ] || n={part}
   dd if="$f" bs=32768 skip=$((o/32768)) count=$(((o%32768+n+32767)/32768)) 2>/dev/null |
-    (dd bs=1 count=$((o%32768)) of=/dev/null 2>/dev/null; head -c "$n") > "$tmp"
-  [ "$(wc -c < "$tmp" | tr -d '[:space:]')" = "$n" ] || exit 1
-  if curl -fsS -X PATCH -H '{header}' -H 'Content-Type: application/offset+octet-stream' \
-      -H "Upload-Offset: $o" --upload-file "$tmp" "$u"; then tries=0
-  else tries=$((tries+1)); sleep 1; fi
+    (dd bs=1 count=$((o%32768)) of=/dev/null 2>/dev/null; head -c "$n") > "$tmp/part"
+  [ "$(wc -c < "$tmp/part" | tr -d '[:space:]')" = "$n" ] || exit 1
+  next=$((o+n))
+  request_upload -X PATCH -H 'Content-Type: application/offset+octet-stream' \
+      -H "Upload-Offset: $o" --upload-file "$tmp/part"
+  if [ "$status" != 204 ]; then retry_upload; continue; fi
+  read_upload_offset
+  [ "$o" -eq "$next" ] || {{ echo 'The upload did not advance as expected.' >&2; exit 1; }}
 done
-printf '%s\n' 'Upload paused. Run this command again to resume.' >&2
-exit 1)"#, part = files::PART_BYTES));
+echo 'Upload complete.')"#, part = files::PART_BYTES));
     script
 }
