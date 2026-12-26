@@ -34,10 +34,12 @@ const sheetHTML=()=>'<div class="write"><section class="sheet" aria-label="Your 
  +'<p id="dnote" class="sm mut"></p><textarea id="post" data-i="post" aria-label="Your post" spellcheck="true" placeholder="Write a post, or ask your agent for one."></textarea><div id="marks" data-a="dseen" hidden></div><div id="media"></div>'
  +'<div class="fold" id="fask"><div><form class="ask1" data-f="ask"><input name="q" autocomplete="off" aria-label="What should change?" placeholder="What should change? For example: shorter, no question at the end"><button>Change it</button></form></div></div>'
  +'<div class="foot" id="tools"></div><input id="file" type="file" multiple hidden accept="image/*,video/*,application/pdf"><div class="gel"><canvas aria-hidden="true"></canvas><div class="acts" id="dacts"></div></div></section></div>';
+const wirePost=p=>{p.onblur=()=>{if(D.hold){D.hold=false;sync()}};p.addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])];if(assets&&f.length&&!e.clipboardData.getData('text/plain')){e.preventDefault();addFiles(f)}})};
 function sheet(dir=0){let first=false;if(!$('.write')){first=true;stage.innerHTML=sheetHTML();light();const s=$('.write .sheet');let n=0;
   s.ondragenter=e=>{if(assets&&e.dataTransfer.types.includes('Files')){n++;s.classList.add('over')}};s.ondragleave=()=>{if(--n<=0){n=0;s.classList.remove('over')}};s.ondragover=e=>{if(assets)e.preventDefault()};s.ondrop=e=>{n=0;s.classList.remove('over');if(assets&&e.dataTransfer.files.length){e.preventDefault();addFiles(e.dataTransfer.files)}};
-  $('#post').onblur=()=>{if(D.hold){D.hold=false;sync()}};$('#file').onchange=e=>{addFiles([...e.target.files]);e.target.value=''};$('#post').addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])];if(assets&&f.length&&!e.clipboardData.getData('text/plain')){e.preventDefault();addFiles(f)}})}
- const p=$('#post'),v=draft()?.text||'';if(p.value!==v){p.value=v;p.scrollTop=0}sync();
+  wirePost($('#post'));$('#file').onchange=e=>{addFiles([...e.target.files]);e.target.value=''}}
+ let p=$('#post');if(!first&&p._id!==D.id){const np=p.cloneNode(false);p.replaceWith(np);p=np;wirePost(p)}p._id=D.id;
+ const v=draft()?.text||'';if(p.value!==v){p.value=v;p.scrollTop=0}sync();
  if(first)move($('.write .sheet'),[{transform:'translateY(60px)',opacity:0},{transform:'none',opacity:1}],760,{easing:EASE.soft});else if(dir){const e=p.hidden?$('#marks'):p;move(e,[{transform:'translateY('+dir*22+'px)',opacity:0},{transform:'none',opacity:1}],400)}}
 /* everything around the text; the text itself is only touched in sheet() */
 function sync(){if(!$('.write'))return;const d=draft(),pl=d?.plat||D.plat,t=d?.text||'',w=D.hold?null:d?.was,had=document.activeElement?.closest?.('.write [data-a]')?.dataset.a,has=!!t.trim(),any=has||(d?.media||[]).length>0;
@@ -58,7 +60,7 @@ const halt=()=>{D.run?.stop.abort();D.run=null;D.hold=false};
 function pick(id,dir=1){halt();D.id=id||null;D.ask=false;D.copied=false;body.classList.remove('dlist');drawDrafts();sheet(dir);if(!small()&&!draft()?.was){const p=$('#post');p.focus({preventScroll:true});p.setSelectionRange(p.value.length,p.value.length)}}
 function begin(o={}){const id='d'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);create('drafts/'+id,{plat:D.plat,text:'',status:'draft',media:[],by:'me',edited:true,note:'',was:null,created:now(),updated:now(),...o});return id}
 const edit=(id,p,wait)=>save('drafts/'+id,{...p,updated:now()},wait);
-async function addFiles(fs){if(!assets)return;if(!D.id)D.id=begin();const id=D.id;drawDrafts();
+async function addFiles(fs){if(!assets)return;if(!D.id){D.id=begin();const p=$('#post');if(p)p._id=D.id}const id=D.id;drawDrafts();
  for(const f of fs){if(f.size>20*1024*1024){toast(f.name+' is over 20 MB',false);continue}D.up++;sync();try{const a=await assets.upload(f);if(N.has(id))edit(id,{media:[...(N.get(id).media||[]),{id:a.id,type:a.contentType||f.type,name:f.name}]})}catch(e){toast(f.name+' was not added. '+(e?.message||'Try again.'),false)}D.up--;sync()}drawDrafts(1)}
 /* files nobody points at any more are removed once Undo is gone */
 function forget(ids){setTimeout(()=>{const used=new Set([...N.values()].flatMap(d=>(d.media||[]).map(m=>m.id)));ids.filter(i=>!used.has(i)).forEach(i=>assets?.delete(i).catch(()=>{}))},9000)}
@@ -100,7 +102,7 @@ Object.assign(act,{
  async dsave(){for(const m of draft()?.media||[])try{const r=await fetch('/_blob/'+m.id);if(r.status===401){window.engager?.authLost?.();return}if(!r.ok)throw 0;await downloads.save({filename:m.name||m.id,data:await r.blob()})}catch(e){if(e?.code!=='cancelled'&&e?.code!=='declined')toast((m.name||'The file')+' was not saved',false)}},
  ddel(){const id=D.id,d=draft(),m=(d.media||[]).map(x=>x.id);halt();remove('drafts/'+id);undo=()=>{create('drafts/'+id,d);back(id)};leave();drawDrafts();sheet(0);toast('Deleted');forget(m)},
  pback(b){const id=unpost(b.dataset.v);S.row=null;back(id)}});
-Object.assign(inp,{post(e){const v=e.value;if(!D.id){if(!v)return;D.id=begin({text:v});drawDrafts()}else edit(D.id,{text:v,edited:true,was:null},600);D.copied=false;const r=$('#dl .r[aria-current] span');if(r)r.textContent=headOf(draft());sync()}});
+Object.assign(inp,{post(e){const v=e.value;if(!D.id){if(!v)return;D.id=begin({text:v});e._id=D.id;drawDrafts()}else edit(D.id,{text:v,edited:true,was:null},600);D.copied=false;const r=$('#dl .r[aria-current] span');if(r)r.textContent=headOf(draft());sync()}});
 document.addEventListener('submit',e=>{if(e.target.dataset.f==='ask'){const q=e.target.q.value.trim();if(q){e.target.reset();ai('ask',q)}}});
 function renderDrafts(dir){mode('write');if(D.id&&(!N.has(D.id)||draft().status==='posted'))D.id=null;if(!D.id&&!D.seen)D.id=openDrafts()[0]?.[0]||null;D.seen=true;body.classList.toggle('dlist',small()&&!D.jump);D.jump=false;stage.innerHTML='';drawDrafts(1);sheet();
  if(dir)$$('#dl .r').slice(0,14).forEach((r,i)=>move(r,[{transform:'translateX(-24px)',opacity:0},{transform:'none',opacity:1}],420,{delay:i*14}))}
