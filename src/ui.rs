@@ -21,15 +21,15 @@ static FILES: &[(&str, &str, Sent, Sent)] = &[
         ),
     ),
     (
-        "/assets/app.ef9a175d37.js",
+        "/assets/app.73e9bb13d0.js",
         "text/javascript",
         (
             "content-encoding: br\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.ef9a175d37.js.br"),
+            include_bytes!("../web/assets/app.73e9bb13d0.js.br"),
         ),
         (
             "content-encoding: gzip\r\nvary: accept-encoding\r\ncache-control: public, max-age=31536000, immutable\r\nx-content-type-options: nosniff\r\n",
-            include_bytes!("../web/assets/app.ef9a175d37.js.gz"),
+            include_bytes!("../web/assets/app.73e9bb13d0.js.gz"),
         ),
     ),
     (
