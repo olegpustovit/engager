@@ -2197,7 +2197,6 @@ fn serial_dropped_drafts_are_visible_only_in_feedback_tools() {
     assert_eq!(nested(tool_data(&call("list_edits", r#"{"kind":"post","include_learned":false}"#)), "edits"), "[]");
     let guide = read_guide();
     assert!(guide.contains("## New feedback\n\nNone."));
-    patch(&dropped, r#"{"edited":true}"#);
     let refused = call("delete_draft", &format!(r#"{{"id":"{dropped}"}}"#));
     assert!(tool_error(&refused).contains("only if they asked"));
     let deleted = call("delete_draft", &format!(r#"{{"id":"{dropped}","user_asked":true}}"#));

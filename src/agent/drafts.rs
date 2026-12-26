@@ -422,7 +422,9 @@ pub async fn reconcile(store: &mut Store<'_>, args: &V) -> Result<V> {
 pub async fn delete(store: &mut Store<'_>, args: &V) -> Result<V> {
     let id = args.s("id");
     let d = draft_or(store, id).await?.body;
-    if (d.s("by") == "me" || d.get("edited").truthy()) && !args.get("user_asked").truthy() {
+    // A dropped draft holds the user's reasons, so it goes only when they say so.
+    let theirs = d.s("by") == "me" || d.get("edited").truthy() || require_live(&d).is_err();
+    if theirs && !args.get("user_asked").truthy() {
         return Err(fix("The user worked on this draft. Delete it only if they asked you to."));
     }
     let media = d.a("media");

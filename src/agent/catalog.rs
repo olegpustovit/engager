@@ -109,7 +109,7 @@ pub static TOOLS: [Tool; 19] = [
     Tool {
         name: r#"delete_draft"#,
         title: "",
-        description: r#"Deletes a draft for good. A draft the user wrote or edited needs user_asked, which is true only when the user told you to delete that draft."#,
+        description: r#"Deletes a draft for good. A draft the user wrote, edited or deleted needs user_asked, which is true only when the user told you to delete that draft."#,
         input: r#"{"type":"object","properties":{"id":{"type":"string","description":"Draft id"},"user_asked":{"type":"boolean"}},"required":["id"],"additionalProperties":false}"#,
         output: None,
         hints: DESTRUCTIVE,
