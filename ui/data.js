@@ -73,20 +73,25 @@ async function flushNow(path){clearTimeout(timers[path]);
 const settled=path=>{disk.set('w:'+path,pend.get(path)||null);if(!pend.has(path)&&typeof saved==='function')saved(path)};
 /* what an earlier visit could not save is sent now */
 function resend(){
- for(const k of disk.keys('c:')){const path=k.slice(2),body=disk.get(k);if(!body){disk.set(k,null);continue}if(local(path)){disk.set(k,null);continue}const wp=disk.get('w:'+path);if(wp){merge(body,wp);disk.set('w:'+path,null);disk.set('b:'+path,null)}create(path,body)}
- for(const k of disk.keys('w:')){const path=k.slice(2),p=disk.get(k),b=disk.get('b:'+path),cur=local(path);if(p&&cur){const next=merge(JSON.parse(JSON.stringify(cur)),p);
+ for(const k of disk.keys('c:')){const path=k.slice(2),body=disk.get(k);if(!body){disk.set(k,null);continue}if(local(path)){disk.set(k,null);continue}const wp=disk.get('w:'+path);if(wp){merge(body,wp);disk.set('b:'+path,null)}create(path,body)}
+ for(const k of disk.keys('w:')){const path=k.slice(2),p=disk.get(k),b=disk.get('b:'+path),cur=local(path);
+  // A replayed PUT includes these edits. Keep their backup until it succeeds.
+  if(disk.get('c:'+path))continue;
+  if(p&&cur){const next=merge(JSON.parse(JSON.stringify(cur)),p);
   // Older pages left a base on typed patches. Feedback alone also sets learned:false.
   const ordinary='mine'in p||p.edited||(p.learned===false&&!p.fb)||p.status==='done'||p.status==='posted';
   if(same(cur,next)){disk.set(k,null);disk.set('b:'+path,null)}else if(typeof b==='string'&&p.proof?.at&&!ordinary)saveProof(path,p,b);else save(path,p)}else{disk.set(k,null);disk.set('b:'+path,null)}}
 }
-function retryCreate(path,ka=false){if(busy.has(path)||!pendCreate.has(path))return Promise.resolve(true);const body=local(path)||pendCreate.get(path);busy.add(path);
+function retryCreate(path,ka=false){if(busy.has(path)||!pendCreate.has(path))return Promise.resolve(true);const body=local(path)||pendCreate.get(path),included=pend.get(path);
+ // The PUT includes the current patch. Later edits need their own PATCH.
+ pend.delete(path);busy.add(path);
  const run=(async()=>{let ok=false;
-  try{await db.doc(path).set(body,ka?{keepalive:true}:undefined);pendCreate.delete(path);pend.delete(path);pendBase.delete(path);disk.set('c:'+path,null);disk.set('b:'+path,null);settled(path);trouble('');ok=true;return true}
-  catch(e){if(e.code==='sign_in')return false;const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>retryCreate(path),3000);return false}
-  finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(ok&&pend.has(path))flush(path)}})();
+  try{await db.doc(path).set(body,ka?{keepalive:true}:undefined);pendCreate.delete(path);pendBase.delete(path);disk.set('c:'+path,null);disk.set('b:'+path,null);settled(path);trouble('');ok=true;return true}
+  catch(e){if(included&&pendCreate.has(path))pend.set(path,merge(included,pend.get(path)||{}));if(e.code==='sign_in')return false;const t=e.code==='unavailable'||e.code==='resource_exhausted';trouble(t?'Not saved yet. Trying again.':'Not saved. '+(e.message||e.code));if(t)setTimeout(()=>retryCreate(path),3000);return false}
+  finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(ok&&pend.has(path))flush(path,ka)}})();
  inflight.set(path,run);return run}
 async function create(path,body){const[c,id]=path.split('/');store[c].set(id,body);gone.delete(path);disk.set('c:'+path,body);await dying.get(path);busy.add(path);
- const run=(async()=>{try{await db.doc(path).set(body);pendCreate.delete(path);disk.set('c:'+path,null);trouble('');return true}catch(e){if(e.code==='sign_in'){pendCreate.set(path,body);return false}const t=e.code==='unavailable'||e.code==='resource_exhausted';if(t){pendCreate.set(path,body);trouble('Not saved yet. Trying again.');setTimeout(()=>retryCreate(path),3000);return false}disk.set('c:'+path,null);store[c].delete(id);trouble('Not saved. '+(e.message||e.code));render();return false}finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(pend.has(path)&&!pendCreate.has(path))flush(path)}})();
+ const run=(async()=>{try{await db.doc(path).set(body);pendCreate.delete(path);disk.set('c:'+path,null);settled(path);trouble('');return true}catch(e){if(e.code==='sign_in'){pendCreate.set(path,body);return false}const t=e.code==='unavailable'||e.code==='resource_exhausted';if(t){pendCreate.set(path,body);trouble('Not saved yet. Trying again.');setTimeout(()=>retryCreate(path),3000);return false}disk.set('c:'+path,null);store[c].delete(id);trouble('Not saved. '+(e.message||e.code));render();return false}finally{busy.delete(path);if(inflight.get(path)===run)inflight.delete(path);if(pend.has(path)&&!pendCreate.has(path))flush(path)}})();
  inflight.set(path,run);return run}
 /* deleted at once here; a failed delete brings it back */
 const gone=new Set(),dying=new Map();

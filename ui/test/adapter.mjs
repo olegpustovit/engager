@@ -26,6 +26,60 @@ const draftSeed = [
 ];
 
 try {
+  // A new draft may still be in flight when the user types again or closes the page.
+  for (const retry of [false, true]) {
+    await h.reset({ useSeed: false, offline: retry });
+    const p = await h.open({ hash: '#drafts', wait: '#post', allowConsoleError: true });
+    const url = '**/api/docs/drafts/*';
+    const pending = () => p.evaluate(() => disk.get(disk.keys('w:')[0])?.text);
+    if (retry) {
+      await p.fill('#post', 'Offline');
+      await p.waitForFunction(() => pendCreate.size && !busy.size);
+      await p.fill('#post', 'Before retry');
+      await p.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      await p.waitForFunction(() => !busy.size);
+      await h.offline(false);
+    }
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await p.route(url, async route => { await gate; await route.continue(); }, { times: 1 });
+    const put = p.waitForRequest(r => r.method() === 'PUT' && r.url().includes('/docs/drafts/'));
+    if (retry) await p.evaluate(() => window.dispatchEvent(new Event('online')));
+    else await p.fill('#post', 'First creation');
+    const request = await put, path = request.url().split('/api/docs/')[1];
+    await p.fill('#post', 'Typed during PUT');
+    assert.equal(await pending(), 'Typed during PUT');
+    if (retry) {
+      await h.fail({ match: 'PATCH /api/docs/drafts/', status: 503, error: 'unavailable' });
+      // Clear the debounce so only the completion of the PUT can start this PATCH.
+      await p.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      const patch = p.waitForResponse(r => r.url() === request.url() && r.request().method() === 'PATCH', { timeout: 2000 });
+      release();
+      assert.equal((await patch).request().postDataJSON().text, 'Typed during PUT');
+      await p.waitForFunction(() => !busy.size);
+      assert.equal(await pending(), 'Typed during PUT', 'retry must keep edits until PATCH succeeds');
+    } else {
+      // The first PUT lands late, after an offline reload has tried to recreate the draft.
+      await h.offline(true);
+      release();
+      await p.waitForFunction(() => pendCreate.size && !busy.size);
+      await p.reload();
+      await p.waitForFunction(() => pendCreate.size && !busy.size);
+      assert.equal(await pending(), 'Typed during PUT', 'replay must retain the edit until creation succeeds');
+    }
+    const ctx = p.context(), location = p.url();
+    await p.close();
+    if (!retry) await h.mutate({ op: 'set', path, body: request.postDataJSON() });
+    await h.offline(false);
+    const reopened = await ctx.newPage();
+    await reopened.goto(location);
+    await reopened.waitForFunction(() => ready.size === ALL && !busy.size && !pend.size);
+    assert.equal((await h.state()).docs[path].text, 'Typed during PUT');
+    assert.deepEqual(await reopened.evaluate(() => [...disk.keys('c:'), ...disk.keys('w:')]), []);
+    await ctx.close();
+  }
+  console.log('adapter (draft creation and retry) ok');
+
   // 1. Single GET /api/sync?since=0 fills all 5 snapshots + strict CSP header
   await h.reset({ ops: draftSeed, ai: AI });
   const homeResp = await fetch(h.baseUrl + '/');
