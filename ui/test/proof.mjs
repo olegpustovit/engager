@@ -560,15 +560,17 @@ const T = {
               if (k) m.focus({ preventScroll: true });
               return new Promise((res) => setTimeout(() => {
                 const b = m.getBoundingClientRect();
-                if (!k) document.querySelector('#reply,#post').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
-                setTimeout(() => {
+                const point = () => k || document.querySelector('#reply,#post').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
+                point();
+                const from = performance.now(), ready = (then) => { const c = document.querySelector('#fix'); if (c && !c.hidden && m.matches('.at') && c.getAnimations().every((a) => a.playState === 'finished') || performance.now() - from > 4000) then(); else setTimeout(() => { if (c?.hidden) point(); /* a late scroll event may have closed it */ ready(then); }, 90); };
+                ready(() => {
                   const c = document.querySelector('#fix'), x = c.getBoundingClientRect(), v = f.getBoundingClientRect();
                   const hit = [...document.querySelectorAll('#mir .fx')]
                     .flatMap((e) => [...e.getClientRects()].map((r) => [e.textContent, r]))
                     .filter(([, r]) => r.bottom > v.top + 2 && r.top < v.bottom - 2 && r.left < x.right && r.right > x.left && r.top < x.bottom && r.bottom > x.top)
                     .map((x) => x[0]);
                   res({ on: !c.hidden, hit, w: Math.round(x.width), h: Math.round(x.height), out: x.left < 0 || x.right > innerWidth || x.top < 0 || x.bottom > innerHeight });
-                }, 130);
+                });
               }, 60));
             }, [i, k]);
             assert(r.on && !r.out && !r.hit.length && r.w <= 300, W + ' ' + l + ' ' + i + ' ' + k + ' ' + JSON.stringify(r));
@@ -966,7 +968,7 @@ const T = {
     await w(p, 400);
     assert.equal(await p.locator('#pf .now').count(), 0, 'Proofread must not start when flush fails offline');
     assert((await val(p)).endsWith(' Offline typed.'), 'offline text must stay in editor');
-    assert(await p.locator('#fault.on').isVisible(), 'offline state must be shown');
+    await p.locator('#fault.on').waitFor({ state: 'visible', timeout: 5000 }); // offline state must be shown
     await h.offline(false);
 
     return p;

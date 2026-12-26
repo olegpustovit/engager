@@ -122,9 +122,9 @@ const T = {
     await p.keyboard.press('Tab');
     assert.equal(await p.evaluate(() => document.activeElement.id), 'ask');
     await p.keyboard.press('Enter');
-    await p.keyboard.press('Shift+Tab');
-    await p.keyboard.press('Shift+Tab');
-    for (let i = 0; i < 8 && (await foc(p)) !== 'Too generic'; i++) await p.keyboard.press('Shift+Tab');
+    assert.equal(await foc(p), 'Sounds like AI', 'the first reason has the focus');
+    await p.keyboard.press('Tab');
+    assert.equal(await foc(p), 'Too generic');
     await p.keyboard.press('Enter');
     await w(p, 300);
     assert.deepEqual((await D(id(2))).fb.reply, ['Too generic']);
@@ -294,7 +294,10 @@ const T = {
     assert((await box('.read')).height > 240);
     assert((await box('#acts')).bottom <= 844);
     const b0 = await box('#copy');
+    await p.locator('#reply').tap(); // the first tap opens the resting reply, the second one writes
+    await p.waitForSelector('.sheet:not(.tuck)');
     await p.locator('#reply').tap();
+    await p.waitForFunction(() => document.activeElement.id === 'reply');
     await p.keyboard.press('Control+End');
     await p.keyboard.type(' ok');
     await w(p, 600);

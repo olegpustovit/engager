@@ -74,6 +74,17 @@ try {
       return b.bottom <= innerHeight + 1;
     });
     assert(m, W + 'x' + H + ' the message is cut');
+    // the longest messages, alone and with a trouble above them, fit under the card and never push it
+    for (const [n, t, long] of [['later', '', 1], ['trouble', 'Not saved. Your changes are kept here.', 0], ['trouble and later', 'Not saved. Your changes are kept here.', 1]]) {
+      await p.evaluate(([t, long]) => {
+        trouble(t);
+        const x = [...T].find(([, t]) => t.name.startsWith('Hannah'));
+        long ? toast(' marked as posted with the text you copied, not the later one.', true, ['I posted the later one', () => {}], x[1].name) : skipped(x[0]);
+      }, [t, long]);
+      await w(p, 400);
+      await same(n);
+      assert(await p.evaluate(() => document.querySelector('#slot').getBoundingClientRect().bottom <= innerHeight + 1), W + 'x' + H + ' cut: ' + n);
+    }
     console.log('anchor ' + W + 'x' + H + ' ok ' + o);
     await p.context().close();
   }

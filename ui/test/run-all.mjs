@@ -16,6 +16,7 @@ const tests = [
   'adapter.mjs',
   'layout.mjs',
   'anchor.mjs',
+  'card.mjs',
   'caret.mjs',
   'fit.mjs',
   'proof.mjs',
