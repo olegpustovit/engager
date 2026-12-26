@@ -94,7 +94,7 @@ function compare(t){const p=will(t),o=p==='mine'?'ai':'mine',a=textOf(t,p),b=tex
  return'<div class="now">'+(far?esc(a):marks(b,a))+'</div><div class="was"><small>'+(o==='ai'?'The AI wrote':'You wrote')+(far?'. Rewritten, so no words are marked.':'')+'</small>'+(far?esc(b):marks(a,b))+'</div>'}
 /* the paper shows the reply, or a still copy of another text exactly over it */
 function paint(h0,soft){const c=$('#chg'),r=$('#reply'),t=sel(),n=mineNow().length;if(!c)return;if(!n||R.view===will(t)||R.view==='old'&&R.n>n-2)R.view=null;const on=!!R.view,cmp=R.view==='cmp',h=!on?'':cmp?compare(t):'<div class="now">'+esc(textOf(t,R.view))+'</div>',y=r.scrollTop;
- if(on&&c.dataset.h!==h){c.dataset.h=h;c.innerHTML=h}if(on&&document.activeElement===r)r.blur();$('.paper').classList.toggle('alt',on);c.inert=!on;r.inert=on;c.classList.toggle('cmp',cmp);c.setAttribute('aria-label',cmp?'What is different':R.view==='ai'?'The AI’s version':'Your other version');if(on)c.scrollTop=cmp&&y>30?y:0;whose();prime();gauge();ease();if(h0)glide(h0);if(soft)wash(on?c:r);edges()}
+ if(on&&c.dataset.h!==h){c.dataset.h=h;c.innerHTML=h}if(on&&document.activeElement===r)r.blur();$('.paper').classList.toggle('alt',on);c.inert=!on;r.inert=on;c.classList.toggle('cmp',cmp);c.setAttribute('aria-label',cmp?'What is different':R.view==='ai'?'The AI’s version':'Your other version');if(on)c.scrollTop=cmp&&y>30?y:0;whose();prime();if(!$('#copy'))gauge();ease();if(h0)glide(h0);if(soft)wash(on?c:r);edges()}
 /* the words come first: where the window is too low for both, the reasons wait until the reply is open again */
 function ease(){const f=$('#ffb'),p=$('.paper'),c=R.view?$('#chg'):$('#reply');p.getAnimations().forEach(a=>a.id==='glide'&&a.cancel());f.classList.remove('away');f.classList.toggle('away',(!!R.view||st(sel())==='done')&&c.scrollHeight>c.clientHeight+4)}
 function see(v){const h=$('.paper').offsetHeight,n=mineNow().length-1;R.n=v==='old'&&R.view==='old'?(R.n+1)%n:0;R.view=v;tuck(false);paint(h,true)}
@@ -127,7 +127,7 @@ function actsHTML(t){const s=st(t);
  if(s==='skipped')return'<span class="say">Skipped</span><button class="pale last" data-a="todo">Bring back</button>';
  const off=!shown().trim(),c=!off&&copied(),x=off?' aria-disabled="true"':'';return'<a class="'+(c?'pale did':'go')+'" id="copy" data-a="copy" href="'+link(t.url)+'"'+x+' target="_blank" rel="noopener"><span class="lab" aria-live="polite"><span>Copy and open</span><span><svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true"><path d="M2 8l4 4 7-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Copied</span></span><kbd>C</kbd></a><button class="'+(c?'go':'pale')+'" id="done" data-a="done"'+x+'>Mark posted<kbd>D</kbd></button><button class="pale last" data-a="skip">Skip<kbd>S</kbd></button>'}
 /* the dark fill moves to the next step and nothing else does; editing after a copy moves it back, and an empty reply offers neither */
-function prime(){const a=$('#copy'),b=$('#done');if(!a||!b||!sel())return;const off=!shown().trim(),c=!off&&copied(),l=$('.lab>span',a),x=R.view&&R.view!=='cmp'?edited(sel())?'Copy yours':'Copy the AI’s':'Copy and open';if(l.textContent!==x)l.textContent=x;for(const e of[a,b])off?e.setAttribute('aria-disabled','true'):e.removeAttribute('aria-disabled');a.className=c?'pale did':'go';b.className=c?'go':'pale'}
+function prime(){const a=$('#copy'),b=$('#done');if(!a||!b||!sel())return;const off=!shown().trim(),c=!off&&copied(),l=$('.lab>span',a),x=R.view&&R.view!=='cmp'?edited(sel())?'Copy yours':'Copy the AI’s':'Copy and open';if(l.textContent!==x)l.textContent=x;for(const e of[a,b])off?e.setAttribute('aria-disabled','true'):e.removeAttribute('aria-disabled');a.className=c?'pale did':'go';b.className=c?'go':'pale';gauge()}
 /* nothing to post: the line in the empty reply says so, and stirs when somebody tries */
 function blank(type){if(type)writeAt(0);move($('.paper'),[{transform:'translateX(0)'},{transform:'translateX(5px)',offset:.3},{transform:'none'}],200)}
 function acts(){const a=$('#acts'),t=sel();if(!a||!t)return;a.innerHTML=R.acts=actsHTML(t);edges();requestAnimationFrame(fit)}
@@ -253,7 +253,7 @@ function posts(){$$('.keys button').forEach(b=>b.setAttribute('aria-pressed',b.d
 const inp={
  find(e){S.q=e.value;$('#list').innerHTML=listHTML();stop();pill(1)},
  reply(e){const t=sel(),id=S.sel,had=mineNow().length>0,v=e.value;R.newer=false;R.seen=v;if(COPY.get(id)===null)noted(id,'');keep({reply:v===t.draft?null:v,learned:false},700);
-  grow(e);prime();gauge();remark(id);whose();if(!had&&mineNow().length){gel?.pulse();ask(true)}edges()},
+  grow(e);prime();remark(id);whose();if(!had&&mineNow().length){gel?.pulse();ask(true)}edges()},
  note(e){grow(e);keep({fb:{note:e.value},learned:false},700);receipt()},
  guide(e){grow(e);setG(e.dataset.k,e.value)},
  item(e){const b=e.closest('.li'),k=b.dataset.k;if(e.value.includes('\n')){const v=e.value.split('\n').map(x=>x.trim());e.value=v[0];v.slice(1).reverse().forEach(x=>e.insertAdjacentHTML('afterend',itemHTML(k,x)));(e.nextElementSibling||e).focus()}$$('textarea',b).forEach(grow);if($$('textarea',b).at(-1).value.trim())b.insertAdjacentHTML('beforeend',itemHTML(k,''));setG(k,$$('textarea',b).map(x=>x.value.trim()).filter(Boolean).join('\n'))},
