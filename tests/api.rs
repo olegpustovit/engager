@@ -4,7 +4,7 @@ use mote::json::{self as j, Val};
 use mote_pg::{Param, Pg};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -94,7 +94,7 @@ fn admin_query(url: String, sql: String) {
 
 struct App {
     child: Child,
-    port: u16,
+    address: SocketAddr,
 }
 
 impl App {
@@ -103,10 +103,10 @@ impl App {
     }
 
     fn with_issuer(db: &Scratch, issuer: &str) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let address = mote::test::address();
         let child = Command::new(env!("CARGO_BIN_EXE_engager"))
             .env("APP_DATABASE_URL", &db.url)
-            .env("APP_LISTEN", format!("127.0.0.1:{port}"))
+            .env("APP_LISTEN", address.to_string())
             .env("DATA_DIR", &db.data)
             .env("APP_PUBLIC_URL", PUBLIC)
             .env("APP_OIDC_ISSUER", issuer)
@@ -116,7 +116,7 @@ impl App {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let app = Self { child, port };
+        let app = Self { child, address };
         assert_eq!(app.send("GET", "/healthz", "", "").code, 200);
         app
     }
@@ -124,7 +124,7 @@ impl App {
     fn connect(&self) -> TcpStream {
         let until = Instant::now() + Duration::from_secs(1);
         loop {
-            match TcpStream::connect(("127.0.0.1", self.port)) {
+            match TcpStream::connect(self.address) {
                 Ok(stream) => {
                     stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                     return stream;
@@ -1896,7 +1896,7 @@ fn serial_media_command_runs_with_a_quoted_unicode_name() {
     let (path, command) = media_link(&app, &token, "clip", name, size);
     // Seed a non-aligned offset so the command must recover an interrupted part.
     media_patch(&app, &path, 0, "0000ftypisom").ok(204);
-    let command = command.replace(PUBLIC, &format!("http://127.0.0.1:{}", app.port));
+    let command = command.replace(PUBLIC, &format!("http://{}", app.address));
     for _ in 0..2 {
         let output = Command::new("sh").arg("-c").arg(&command).current_dir(&db.data).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -1998,7 +1998,7 @@ fn serial_media_command_stops_immediately_on_a_permanent_refusal() {
     let app = App::start(&db);
     let owner = db.account(1);
     let (_, token, _) = connect_agent(&app, &owner, "Media Agent");
-    let base = format!("http://127.0.0.1:{}", app.port);
+    let base = format!("http://{}", app.address);
     let cwd = db.data.canonicalize().unwrap();
     let bin = cwd.join("command-bin");
     std::fs::create_dir(&bin).unwrap();

@@ -222,9 +222,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn serve(listen: &str) -> Result<(), pg::Error> {
     let schema = pg::migrate(&mut *pg::get().await?, db::MIGRATIONS).await?;
+    let listener = std::net::TcpListener::bind(listen)?;
     log::event("info", "ready", &[("listen", F::S(listen)), ("schema", F::N(schema))]);
     rt::spawn(files::cleanup());
-    Ok(upload::serve(listen, upload::Limits::default(), take, &route).await?)
+    Ok(upload::serve_on(listener, upload::Limits::default(), take, &route).await?)
 }
 
 fn main() -> ExitCode {
