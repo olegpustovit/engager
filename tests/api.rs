@@ -517,6 +517,10 @@ fn b64(data: &[u8]) -> String {
 }
 
 fn connect_agent(app: &App, cookie: &str, name: &str) -> (String, String, String) {
+    connect_agent_with_resource(app, cookie, name, &format!("&resource={RESOURCE}"))
+}
+
+fn connect_agent_with_resource(app: &App, cookie: &str, name: &str, resource: &str) -> (String, String, String) {
     let registration = format!(
         r#"{{"client_name":"{name}","redirect_uris":["{REDIRECT}"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}}"#
     );
@@ -525,7 +529,7 @@ fn connect_agent(app: &App, cookie: &str, name: &str) -> (String, String, String
     let verifier = "z".repeat(43);
     let challenge = b64(&mote::hash::sha256(verifier.as_bytes()));
     let query = format!(
-        "/authorize?client_id={client}&redirect_uri={REDIRECT}&resource={RESOURCE}&scope=engager&response_type=code&code_challenge={challenge}&code_challenge_method=S256"
+        "/authorize?client_id={client}&redirect_uri={REDIRECT}{resource}&scope=engager&response_type=code&code_challenge={challenge}&code_challenge_method=S256"
     );
     assert!(app.send("GET", &query, "", "").ok(303).header("location").starts_with("/auth/login?return_to="));
     let consent = app.send("GET", &query, cookie, "").ok(200);
@@ -538,7 +542,7 @@ fn connect_agent(app: &App, cookie: &str, name: &str) -> (String, String, String
     let allowed =
         app.send("POST", "/authorize", &headers, &format!("client_id={client}&consent={nonce}&decision=allow")).ok(303);
     let code = allowed.header("location").split_once("code=").unwrap().1.split('&').next().unwrap();
-    let tokens = app.send("POST", "/token", FORM, &format!("client_id={client}&resource={RESOURCE}&grant_type=authorization_code&code={code}&code_verifier={verifier}&redirect_uri={REDIRECT}")).ok(200);
+    let tokens = app.send("POST", "/token", FORM, &format!("client_id={client}{resource}&grant_type=authorization_code&code={code}&code_verifier={verifier}&redirect_uri={REDIRECT}")).ok(200);
     (client, string(&tokens.body, "access_token"), string(&tokens.body, "refresh_token"))
 }
 
@@ -617,7 +621,8 @@ fn serial_oauth_connections_and_mcp_tools_are_owner_scoped() {
     let app = App::start(&db);
     let alice = db.account(1);
     let bob = db.account(2);
-    let (client, token, refresh) = connect_agent(&app, &alice, "Editor");
+    // Clients that omit resource at authorization, exchange and refresh use our MCP endpoint.
+    let (client, token, refresh) = connect_agent_with_resource(&app, &alice, "Editor", "");
     let (_, bob_token, _) = connect_agent(&app, &bob, "Other");
     let connections = app.send("GET", "/api/connections", &alice, "").ok(200);
     assert!(connections.body.contains("Editor") && !connections.body.contains("Other"));
@@ -677,12 +682,7 @@ fn serial_oauth_connections_and_mcp_tools_are_owner_scoped() {
         assert_ne!(a.body.contains("changed since you read it"), b.body.contains("changed since you read it"));
     });
     let refreshed = app
-        .send(
-            "POST",
-            "/token",
-            FORM,
-            &format!("client_id={client}&resource={RESOURCE}&grant_type=refresh_token&refresh_token={refresh}"),
-        )
+        .send("POST", "/token", FORM, &format!("client_id={client}&grant_type=refresh_token&refresh_token={refresh}"))
         .ok(200);
     let new_token = string(&refreshed.body, "access_token");
     assert_ne!(new_token, token);
