@@ -172,6 +172,17 @@ struct Settings {
     db_idle: pg::Idle,
 }
 
+fn logged_path(path: &str) -> &str {
+    // Only fixed routes can appear in the log. Unknown paths can reach us from links
+    // meant for other services, and document IDs are user-provided.
+    match path {
+        "/" | "/healthz" | "/auth/login" | "/auth/callback" | "/auth/logout" | "/authorize" | "/register"
+        | "/token" | "/revoke" | "/upload" | "/mcp" | "/api/sync" | "/api/events" | "/api/files"
+        | "/api/files/upload" => path,
+        _ => "",
+    }
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let settings = conf::load("APP_", |env| Settings {
         database: env.secret("DATABASE_URL"),
@@ -211,6 +222,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     APP.set(App { public: settings.public, signin, files, partials, kek, oauth, mcp }).ok().expect("install once");
     pg::configure(settings.database.expose(), settings.db_max);
     pg::set_idle(settings.db_idle);
+    log::paths(logged_path);
     rt::run(async move {
         if let Err(e) = serve(&listen).await {
             log::event("error", "startup failed", &[("state", F::S(e.sqlstate().unwrap_or("io")))]);

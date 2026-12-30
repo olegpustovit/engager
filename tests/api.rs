@@ -103,6 +103,10 @@ impl App {
     }
 
     fn with_issuer(db: &Scratch, issuer: &str) -> Self {
+        Self::with_stderr(db, issuer, Stdio::inherit())
+    }
+
+    fn with_stderr(db: &Scratch, issuer: &str, stderr: Stdio) -> Self {
         let address = mote::test::address();
         let child = Command::new(env!("CARGO_BIN_EXE_engager"))
             .env("APP_DATABASE_URL", &db.url)
@@ -114,6 +118,7 @@ impl App {
             .env("APP_OIDC_CLIENT_SECRET", "test-secret")
             .env("APP_KEK", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
             .stdout(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let app = Self { child, address };
@@ -207,6 +212,29 @@ impl Answer {
             .filter_map(|line| line.split_once(':'))
             .filter_map(move |(key, val)| key.eq_ignore_ascii_case(name).then_some(val.trim()))
     }
+}
+
+#[test]
+fn request_log_excludes_secret_paths_and_queries() {
+    let db = Scratch::new();
+    std::fs::create_dir_all(&db.data).unwrap();
+    let path = db.data.join("request.log");
+    let log = std::fs::File::create(&path).unwrap();
+    let mut app = App::with_stderr(&db, "http://127.0.0.1:9", log.into());
+    for prefix in ["/reset/", "/invite/", "/auth/login/"] {
+        app.send("GET", &format!("{prefix}path-canary"), "", "");
+    }
+    app.send("GET", "/auth/callback?code=callback-canary", "", "");
+    app.send("HEAD", "/upload?t=upload-canary", "", "").ok(403);
+    // Let the loop flush its request lines before reading the log.
+    assert!(Command::new("kill").args(["-TERM", &app.child.id().to_string()]).status().unwrap().success());
+    assert!(app.child.wait().unwrap().success());
+    let log = std::fs::read_to_string(path).unwrap();
+    for route in ["/healthz", "/auth/callback", "/upload"] {
+        assert!(log.contains(&format!(r#""path":"{route}""#)));
+    }
+    assert!(log.lines().filter(|line| line.contains(r#""msg":"request""#)).count() >= 6);
+    assert!(!log.contains("-canary"));
 }
 
 fn sign_in_failure(answer: Answer, status: u16, title: &str, message: &str, retry: &str) -> Answer {
