@@ -55,13 +55,13 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "mote"
-version = "0.5.0"
-source = "git+https://github.com/olegpustovit/mote.git?tag=v0.5.0#a14ea88599f1e0e56047604e607cbfdd205c1197"
+version = "0.7.0"
+source = "git+https://github.com/olegpustovit/mote.git?tag=v0.7.0#37e811c2a13b99ec70765ec85ca105713f868694"
 
 [[package]]
 name = "mote-auth"
-version = "0.5.0"
-source = "git+https://github.com/olegpustovit/mote.git?tag=v0.5.0#a14ea88599f1e0e56047604e607cbfdd205c1197"
+version = "0.7.0"
+source = "git+https://github.com/olegpustovit/mote.git?tag=v0.7.0#37e811c2a13b99ec70765ec85ca105713f868694"
 dependencies = [
  "libc",
  "mote",
@@ -71,8 +71,8 @@ dependencies = [
 
 [[package]]
 name = "mote-files"
-version = "0.5.0"
-source = "git+https://github.com/olegpustovit/mote.git?tag=v0.5.0#a14ea88599f1e0e56047604e607cbfdd205c1197"
+version = "0.7.0"
+source = "git+https://github.com/olegpustovit/mote.git?tag=v0.7.0#37e811c2a13b99ec70765ec85ca105713f868694"
 dependencies = [
  "libc",
  "mote",
@@ -80,24 +80,24 @@ dependencies = [
 
 [[package]]
 name = "mote-mcp"
-version = "0.5.0"
-source = "git+https://github.com/olegpustovit/mote.git?tag=v0.5.0#a14ea88599f1e0e56047604e607cbfdd205c1197"
+version = "0.7.0"
+source = "git+https://github.com/olegpustovit/mote.git?tag=v0.7.0#37e811c2a13b99ec70765ec85ca105713f868694"
 dependencies = [
  "mote",
 ]
 
 [[package]]
 name = "mote-pg"
-version = "0.5.0"
-source = "git+https://github.com/olegpustovit/mote.git?tag=v0.5.0#a14ea88599f1e0e56047604e607cbfdd205c1197"
+version = "0.7.0"
+source = "git+https://github.com/olegpustovit/mote.git?tag=v0.7.0#37e811c2a13b99ec70765ec85ca105713f868694"
 dependencies = [
  "mote",
 ]
 
 [[package]]
 name = "mote-tls"
-version = "0.5.0"
-source = "git+https://github.com/olegpustovit/mote.git?tag=v0.5.0#a14ea88599f1e0e56047604e607cbfdd205c1197"
+version = "0.7.0"
+source = "git+https://github.com/olegpustovit/mote.git?tag=v0.7.0#37e811c2a13b99ec70765ec85ca105713f868694"
 dependencies = [
  "mote",
  "ring",

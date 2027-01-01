@@ -9,17 +9,17 @@ publish = false
 count = ["mote/count"]
 
 [dependencies]
-mote = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.5.0" }
-mote-pg = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.5.0", features = ["listen"] }
-mote-auth = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.5.0", features = ["tls", "server"] }
-mote-files = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.5.0" }
-mote-tls = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.5.0" }
+mote = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.7.0" }
+mote-pg = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.7.0", features = ["listen"] }
+mote-auth = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.7.0", features = ["tls", "server"] }
+mote-files = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.7.0" }
+mote-tls = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.7.0" }
 
-mote-mcp = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.5.0" }
+mote-mcp = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.7.0" }
 
 [dev-dependencies]
 # `mote_pg::test` gives each test a schema of its own.
-mote-pg = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.5.0", features = ["test"] }
+mote-pg = { git = "https://github.com/olegpustovit/mote.git", tag = "v0.7.0", features = ["test"] }
 
 [workspace]
 
